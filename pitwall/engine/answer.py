@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Iterator
 
 from .. import blocks as B
-from ..analysis import quali, race, season, telemetry, tyres
+from ..analysis import compare, quali, race, season, telemetry, tyres
 from ..data import catalog
 from ..data.session import load_ref
 from ..data.store import DataUnavailable
@@ -28,7 +28,7 @@ TITLES = {
     "fastest": "Fastest laps & speed", "race_control": "Race control", "weather": "Weather", "overtakes": "Overtakes",
     "quali": "Qualifying", "practice": "Practice", "telemetry": "Telemetry", "degradation": "Tyre degradation",
     "strategy_cost": "Strategy cost", "pit_losses": "Pit-stop losses", "confounders": "Fuel, traffic & conditions",
-    "scorecard": "Strategy scorecard", "standings": "Championship", "teammates": "Teammate head-to-head",
+    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "driver_race": "Driver's race", "standings": "Championship", "teammates": "Teammate head-to-head",
     "driver_season": "Driver season", "tyre_season": "Tyre wear across the season", "report": "Race report",
 }
 TYRE_INTENTS = {"degradation", "strategy_cost", "pit_losses", "confounders", "scorecard"}
@@ -81,6 +81,14 @@ def _run(q: Query, ref, text: str) -> list[dict]:
             return season.driver_season(q.year, q.drivers)
         return season.tyre_season(q.year)
     ses = load_ref(ref)
+    if i == "team_compare":
+        return compare.team_battle(ses, q.teams, text=text)
+    if i == "driver_race" and q.drivers:
+        return compare.driver_race(ses, q.drivers[0])
+    if q.teams and not q.drivers:
+        # "McLaren's strategy", "Ferrari pace": the team's drivers in this session
+        names = compare.resolve_teams(ses, q.teams)
+        q.drivers = ses.drivers[ses.drivers["team"].isin(names)]["code"].tolist()
     if i in TYRE_INTENTS:
         fn = {"degradation": tyres.degradation, "strategy_cost": tyres.strategy_cost, "pit_losses": tyres.pit_losses,
               "confounders": tyres.confounders, "scorecard": tyres.scorecard}[i]
@@ -142,6 +150,9 @@ def suggest(q: Query, ref) -> list[str]:
         "telemetry": [f"{a} vs {b} in the race", "Qualifying results", f"Head to head {a} vs teammate"],
         "quali": [f"Compare {order[0] if order else a} and {order[1] if len(order) > 1 else b} telemetry", f"Who won the {gp} race?", "Speed traps"],
         "practice": [f"{gp} qualifying results", "Long-run pace in FP2", "Who won the race?"],
+        "driver_race": [f"Compare {a} with his teammate's telemetry", f"How did the tyres degrade in {gp}?", f"Who won the {gp} race?"],
+        "team_compare": [f"Show the {gp} tyre strategies", f"{gp} race pace comparison", "Constructors' standings",
+                         "Teammate head-to-heads"],
         "standings": ["Constructors' standings", "Teammate head-to-heads", f"How has {a or 'Norris'} done this season?"],
         "teammates": ["Championship standings", f"How has {a or 'Leclerc'} done this season?"],
         "driver_season": [f"{a} vs teammate head to head", "Championship standings"],

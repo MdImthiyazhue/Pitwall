@@ -55,6 +55,31 @@ def test_questions_are_understood(stub_season, text, intent, round_, drivers):
     assert q.drivers == drivers
 
 
+@pytest.mark.parametrize("text,intent,teams,drivers", [
+    ("How did Mclaren finished ahead of Ferrari in the last race?", "team_compare", ["McLaren", "Ferrari"], []),
+    ("Why did Ferrari lose to McLaren at Silverstone?", "team_compare", ["Ferrari", "McLaren"], []),
+    ("How did Ferrari do at Monza?", "team_compare", ["Ferrari"], []),
+    ("McLaren strategy in Singapore", "strategy", ["McLaren"], []),
+    ("How did Norris finish ahead of Verstappen at Silverstone?", "strategy_cost", [], ["NOR", "VER"]),
+    ("How did Verstappen do at Monza?", "driver_race", [], ["VER"]),
+    ("Hamilton in Melbourne", "driver_race", [], ["HAM"]),
+    ("Who won in Melbourne?", "overview", [], []),
+])
+def test_team_and_driver_questions(stub_season, text, intent, teams, drivers):
+    q = nlu.parse(text)
+    assert (q.intent, q.teams, q.drivers) == (intent, teams, drivers)
+
+
+def test_red_bull_ring_is_not_the_team(stub_season):
+    assert nlu.parse("How did Verstappen do at the Red Bull Ring?").teams == []
+
+
+def test_team_follow_up_keeps_the_teams(stub_season):
+    first = nlu.parse("How did McLaren finish ahead of Ferrari at Monza?")
+    q = nlu.parse("and in Singapore?", first)
+    assert (q.intent, q.round, q.teams) == ("team_compare", 3, ["McLaren", "Ferrari"])
+
+
 def test_session_follows_the_question(stub_season):
     assert nlu.session_for(nlu.parse("pole at Monza")) == "Qualifying"
     assert nlu.session_for(nlu.parse("compare Russell and Antonelli at Monza")) in ("Race", "Qualifying")

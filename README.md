@@ -24,6 +24,8 @@ analyses.
 | Area | Examples | What you get |
 |---|---|---|
 | Race story | *Who won the last race? What happened in Baku?* | Podium, classification with grid and places gained, KPIs, lap-by-lap position chart |
+| Team battles | *How did McLaren finish ahead of Ferrari in the last race? How did Ferrari do at Monza?* | Who came out ahead and why, reasons ranked by time (strategy, qualifying, start, pace, pit crew, retirements, penalties), exact split of the gap between the lead cars; corrects a wrong premise |
+| One driver's race | *How did Verstappen do at the Red Bull Ring? Hamilton in Monaco* | Grid to finish, strategy, pace rank among finishers, teammate, where time went to the car ahead |
 | Gaps and battles | *Gap between Leclerc and Hamilton in Monaco* | Gap-to-leader chart with SC/VSC/red-flag shading, head-to-head gap by lap |
 | Race pace | *Who had the best race pace in Austin?* | Clean-lap distributions (pit laps, safety cars and lap 1 removed), pace ranking, consistency |
 | Tyre strategy | *Show the strategies in Singapore* | Stint timeline, most common plans, quickest pit stops |

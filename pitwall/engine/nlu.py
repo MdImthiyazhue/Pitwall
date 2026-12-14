@@ -23,7 +23,9 @@ from ..data.session import load
 INTENTS: list[tuple[str, float, list[str]]] = [
     ("help", 3, [r"^(hi|hello|hey)\b", r"\bwhat can you\b", r"\bhelp\b", r"\bhow do i use\b", r"\bwhat do you know\b"]),
     ("report", 4, [r"\breport\b", r"\bfull (analysis|breakdown|debrief)\b", r"\bdebrief\b", r"\beverything about\b", r"\bdeep dive\b"]),
-    ("strategy_cost", 4, [r"\bwhy did\b.*\b(lose|lost|finish|beat|behind|slow)", r"\bcost\b.*\btime\b", r"\bstrategy cost\b",
+    ("strategy_cost", 4, [r"\bwhy did\b.*\b(lose|lost|finish|beat|behind|slow)",
+                          r"\bhow (did|was|were|come)\b.*\b(ahead of|in front of|beat|faster than|quicker than|outscored?)\b",
+                          r"\b(finish(ed)?|end(ed)?) (up )?(ahead of|in front of)\b", r"\bcost\b.*\btime\b", r"\bstrategy cost\b",
                           r"\bshould (he|they|[a-z]+) have (pitted|stopped)\b", r"\b(wrong|bad|better|optimal|best) (strategy|call|plan)\b",
                           r"\bundercut\b", r"\bovercut\b", r"\bwhere did\b.*\blose\b", r"\bexplain\b.*\b(gap|loss|result)\b",
                           r"\bhow much time\b", r"\btime lost\b"]),
@@ -52,6 +54,8 @@ INTENTS: list[tuple[str, float, list[str]]] = [
     ("quali", 3, [r"\bpole\b", r"\bqualif", r"\bquali\b", r"\bq[123]\b", r"\bgrid\b", r"\bshootout\b"]),
     ("practice", 3, [r"\bpractice\b", r"\bfp[123]\b", r"\blong[- ]runs?\b", r"\bfriday\b"]),
     ("standings", 3, [r"\bstandings?\b", r"\bchampionship\b", r"\bpoints?\b", r"\btitle\b", r"\bleading the\b", r"\bconstructors?\b"]),
+    ("driver_race", 0, []),
+    ("team_compare", 4, [r"\bteams? (battle|comparison|fight)\b", r"\bconstructors? (battle|fight)\b"]),
     ("teammates", 4, [r"\bteam ?mates?\b", r"\bhead[- ]to[- ]head\b", r"\bh2h\b", r"\bintra[- ]team\b"]),
     ("driver_season", 3, [r"\bseason\b", r"\bthis year\b", r"\bso far\b", r"\bcareer\b", r"\bform\b"]),
     ("tyre_season", 4, [r"\b(which|what) (track|circuit)s?\b.*\b(tyres?|wear|deg)", r"\bwear\b.*\b(circuits?|tracks?|season)\b",
@@ -77,7 +81,7 @@ SESSION_WORDS = [
 TEAM_ALIASES = {"red bull": "Red Bull", "redbull": "Red Bull", "rbr": "Red Bull", "racing bulls": "Racing Bulls", "vcarb": "Racing Bulls",
                 "mercedes": "Mercedes", "merc": "Mercedes", "ferrari": "Ferrari", "scuderia": "Ferrari", "mclaren": "McLaren",
                 "aston": "Aston Martin", "aston martin": "Aston Martin", "alpine": "Alpine", "williams": "Williams", "haas": "Haas",
-                "sauber": "Audi", "audi": "Audi", "kick": "Audi", "cadillac": "Cadillac"}
+                "sauber": "Audi", "audi": "Audi", "cadillac": "Cadillac"}
 
 
 @dataclass
@@ -189,9 +193,12 @@ def parse(text: str, context: Query | None = None, default_year: int | None = No
         for mm in pat.finditer(t):
             found.append((mm.start(), code))
     q.drivers = list(dict.fromkeys(code for _, code in sorted(found)))
+    t_teams = re.sub(r"\bred bull ring\b", "spielberg", t)          # the Austrian circuit, not the team
+    hits = []
     for alias, team in sorted(TEAM_ALIASES.items(), key=lambda kv: -len(kv[0])):
-        if re.search(rf"\b{re.escape(alias)}\b", t) and team not in q.teams:
-            q.teams.append(team)
+        for mm in re.finditer(rf"\b{re.escape(alias)}\b", t_teams):
+            hits.append((mm.start(), team))
+    q.teams = list(dict.fromkeys(team for _, team in sorted(hits)))
     if q.drivers:
         q.explicit.add("drivers")
 
@@ -209,6 +216,17 @@ def parse(text: str, context: Query | None = None, default_year: int | None = No
 
 def _resolve_intent(q: Query, t: str) -> None:
     """Tie-breaks that keywords alone get wrong."""
+    if q.teams and not q.drivers and q.intent in ("unknown", "overview", "strategy_cost", "scorecard") \
+            and not re.search(r"\b(season|this year|so far|championship|standings)\b", t):
+        q.intent = "team_compare"            # "How did McLaren finish ahead of Ferrari?", "How did Ferrari do in Monza?"
+        return
+    if len(q.teams) >= 2 and not q.drivers and q.intent in ("quali", "practice") and re.search(r"\b(vs|versus|against|compared?|beat|ahead)\b", t):
+        q.intent = "team_compare"            # "Red Bull vs Mercedes in qualifying"
+        return
+    if q.intent in ("unknown", "overview") and len(q.drivers) == 1 and not q.teams \
+            and not re.search(r"\b(who won|winner|results|podium|classification|standings)\b", t):
+        q.intent = "driver_race"             # "How did Verstappen do at the Red Bull Ring?"
+        return
     if q.intent in ("unknown", "overview", "quali", "practice") and len(q.drivers) == 2 and re.search(r"\b(vs|versus|against|compared?)\b", t):
         if q.laps or q.session in ("Qualifying", "Sprint Qualifying") or (q.session and q.session.startswith("Practice")):
             q.intent = "telemetry"
@@ -245,6 +263,8 @@ def _inherit(q: Query, ctx: Query | None, year: int) -> None:
         q.round = ctx.round
         if "session" not in q.explicit and q.intent not in INTENT_SESSION:
             q.session = ctx.session
+    if not q.teams and ctx.teams and not q.drivers and q.intent in ("team_compare", "pace", "strategy", "gaps", "positions"):
+        q.teams = list(ctx.teams)
     if not q.drivers and ctx.drivers:
         pronoun = re.search(r"\b(he|his|him|they|them|their|she|her)\b", fold(q.text))
         if pronoun or q.intent in NEEDS_DRIVER or q.intent == "unknown":
