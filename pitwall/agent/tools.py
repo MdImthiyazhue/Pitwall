@@ -146,11 +146,29 @@ def team_comparison_tool(teams: list[str], year=None, grand_prix=None, session=N
     return _analysis_result(compare.team_battle(load_ref(ref), list(teams), text=question), ref, "team comparison")
 
 
-def telemetry_tool(drivers: list[str], year=None, grand_prix=None, session=None, laps=None) -> ToolResult:
-    ref = _session(year, grand_prix, session or "Qualifying")
+def telemetry_tool(drivers: list[str], year=None, grand_prix=None, session=None, laps=None, channels=None,
+                   highlight_turns=None, zoom=False) -> ToolResult:
+    ref = _session(year, grand_prix, session or ("Race" if laps else "Qualifying"))
     ses = load_ref(ref)
     d = _drivers(drivers) or ses.finishing_order()[:2]
-    return _analysis_result(telemetry.compare(ses, d, [int(x) for x in laps or []] or None), ref, "telemetry " + " vs ".join(d))
+    blocks = telemetry.compare(ses, d, [int(x) for x in laps or []] or None, channels=channels,
+                               highlight_turns=[int(t) for t in highlight_turns or []], zoom=bool(zoom))
+    return _analysis_result(blocks, ref, "telemetry " + " vs ".join(d))
+
+
+def incident_telemetry_tool(driver: str, year=None, grand_prix=None, session=None, other_driver=None, channels=None,
+                            zoom=False) -> ToolResult:
+    ref = _session(year, grand_prix, session)
+    ses = load_ref(ref)
+    blocks = telemetry.incident(ses, driver.upper()[:3], other_driver, channels=channels, zoom=bool(zoom))
+    return _analysis_result(blocks, ref, f"incident telemetry {driver.upper()[:3]}")
+
+
+def lap_chart_tool(metric: str = "lap_time", drivers=None, year=None, grand_prix=None, session=None, lap_from=None,
+                   lap_to=None, include_pit_laps=False) -> ToolResult:
+    ref = _session(year, grand_prix, session)
+    return _analysis_result(race.lap_chart(load_ref(ref), _drivers(drivers) or None, metric, lap_from, lap_to, bool(include_pit_laps)),
+                            ref, f"lap chart ({metric.replace('_', ' ')})")
 
 
 TYRE_ANALYSES = {"degradation": tyres.degradation, "strategy_cost": tyres.strategy_cost, "pit_stop_losses": tyres.pit_losses,
@@ -531,10 +549,27 @@ TOOLS: list[Tool] = [
          "with reasons ranked by time (strategy, qualifying, start, pace, pit crew, retirements, penalties).",
          {"teams": {"type": "ARRAY", "items": S}, **SESSION_PARAMS, "question": S}, ["teams"], team_comparison_tool,
          lambda a: "Comparing " + " vs ".join(a.get("teams") or [])),
-    Tool("telemetry_comparison", "Car telemetry for one or two drivers' laps: speed, throttle, brake, gear, RPM traces, time delta "
-         "and where on track each was faster. Default: each driver's fastest lap; give laps to pick specific laps.",
-         {"drivers": DRIVERS, **SESSION_PARAMS, "laps": {"type": "ARRAY", "items": I}}, ["drivers"], telemetry_tool,
-         lambda a: "Comparing telemetry: " + " vs ".join(a.get("drivers") or [])),
+    Tool("telemetry_comparison", "Car telemetry for one or two drivers' laps, drawn as the user asks: speed, throttle, brake, "
+         "gear, RPM and the time gap between them, with chosen turns highlighted on the traces and the track map, and an "
+         "optional close-up. Default: each driver's fastest lap; laps = [lap for driver 1, lap for driver 2].",
+         {"drivers": DRIVERS, **SESSION_PARAMS, "laps": {"type": "ARRAY", "items": I},
+          "channels": {"type": "ARRAY", "items": {"type": "STRING", "enum": ["speed", "delta", "throttle", "brake", "gear", "rpm"]},
+                       "description": "Only these traces (default all)"},
+          "highlight_turns": {"type": "ARRAY", "items": I, "description": "Corner numbers to highlight, e.g. [6]"},
+          "zoom": {"type": "BOOLEAN", "description": "Zoom the traces to the highlighted turns"}},
+         ["drivers"], telemetry_tool, lambda a: "Comparing telemetry: " + " vs ".join(a.get("drivers") or [])),
+    Tool("incident_telemetry", "Telemetry of the exact lap of a driver's incident (from the stewards' decision and race control): "
+         "finds the lap, the turn and the other car involved, then shows both cars' traces on that lap with the turn highlighted "
+         "and a corner-by-corner readout. Use for 'the lap where X got the penalty', 'show the incident'.",
+         {"driver": S, **SESSION_PARAMS, "other_driver": S,
+          "channels": {"type": "ARRAY", "items": {"type": "STRING", "enum": ["speed", "delta", "throttle", "brake", "gear", "rpm"]}},
+          "zoom": {"type": "BOOLEAN"}}, ["driver"], incident_telemetry_tool, lambda a: f"Finding {a.get('driver')}'s incident lap"),
+    Tool("lap_chart", "A per-lap chart for the drivers and laps the user names: lap_time, sector_1/2/3, speed_trap, position, "
+         "gap_to_leader, gap_between (two drivers), tyre_age.",
+         {"metric": {"type": "STRING", "enum": ["lap_time", "sector_1", "sector_2", "sector_3", "speed_trap", "position",
+                                                "gap_to_leader", "gap_between", "tyre_age"]},
+          "drivers": DRIVERS, **SESSION_PARAMS, "lap_from": I, "lap_to": I, "include_pit_laps": {"type": "BOOLEAN"}},
+         ["metric"], lap_chart_tool, lambda a: f"Drawing {a.get('metric', 'lap').replace('_', ' ')} by lap"),
     Tool("tyre_strategy_analysis", "Race tyre and strategy models (Grand Prix races only): degradation (wear per compound, corrected "
          "for fuel, traffic, safety cars), strategy_cost (why a driver lost time to another; better pit windows), pit_stop_losses, "
          "fuel_and_traffic, scorecard (every driver's strategy).",

@@ -41,6 +41,10 @@ Read the question and call the Pitwall tools that answer it. Call ALL the tools 
 - how offences are judged in general -> search_stewards_decisions
 - rules -> search_regulations; people, teams, business, ownership, history -> search_f1_knowledge
 - telemetry, braking, where faster -> telemetry_comparison; tyre wear -> tyre_strategy_analysis(degradation)
+- telemetry of an incident / "the lap where X got the penalty" -> incident_telemetry (it finds the lap, turn and other car)
+- charts: build exactly what the user describes. Telemetry: pass the drivers, laps, channels (e.g. only speed and
+  brake), highlight_turns and zoom they ask for. Per-lap charts (lap times, sectors, gaps, positions over chosen laps)
+  -> lap_chart with metric, drivers, lap_from, lap_to.
 - championship, seasons -> season_analysis
 If the message is small talk or not about F1, call no tools.
 
@@ -59,10 +63,14 @@ Style:
 - No mention of tools, models, "the results", "the data" or citations. About {words} words.
 - For stewards' decisions give what happened, the rule, the stewards' reasoning, and how similar cases were
   judged; if asked whether it was fair, compare with those cases.
+- The charts and tables listed under "Items" are drawn by Pitwall and shown right under your answer. When the user
+  asked for a chart or telemetry and one is listed, it IS available: say in a sentence what it shows (which drivers,
+  lap and turns) and what to look for, using the numbers in the results. Never say a listed chart is unavailable.
 
 After the answer, add exactly these two lines:
-CHART: the id of the one chart that best supports the answer (e.g. b4), several ids separated by commas if the
-user asked to see charts, or "none" for a simple fact
+CHART: the id of the one chart that best supports the answer (e.g. b4); if the user asked for a chart, graph or
+telemetry, the ids of the charts that match their request (several, comma-separated, most specific first);
+"none" for a simple fact
 FOLLOW-UPS: three short follow-up questions separated by " | \""""
 
 
@@ -165,6 +173,33 @@ def _evidence(items: dict[str, dict], summaries: list[str]) -> str:
 
 
 # --------------------------------------------------------------------------- the loop
+_WANTS_TRACE = re.compile(r"\btelemetry\b|\btraces?\b|\bbrak(?:e|ing) (?:point|trace)|\bthrottle\b", re.I)
+_INCIDENT = re.compile(r"\bincident|\bpenal|\bcollision|\bcrash|\bclash|\bcontact\b|\bleft the track|\binvestigat", re.I)
+_TRACE_TOOLS = {"telemetry_comparison", "incident_telemetry"}
+
+
+def _ensure_chart(message: str, calls: list[dict]) -> list[dict]:
+    """The user asked for telemetry: make sure the matching chart is computed, whatever else was planned."""
+    names = {c.get("name") for c in calls}
+    if not _WANTS_TRACE.search(message) or names & _TRACE_TOOLS:
+        return calls
+    if _INCIDENT.search(message):
+        base = next((c.get("args") or {} for c in calls if c.get("name") in ("session_incidents", "search_stewards_decisions")), {})
+        driver = base.get("driver") or next((d for d in (base.get("drivers") or [])), None)
+        q = None
+        if not driver or not base.get("grand_prix"):               # read them from the question itself
+            from ..engine import nlu
+            q = nlu.parse(message)
+            driver = driver or next(iter(q.drivers or []), None)
+        if driver:
+            args = {k: base[k] for k in ("year", "grand_prix", "session") if base.get(k)}
+            if q is not None and not args.get("grand_prix") and q.round:
+                from ..data import catalog
+                args["grand_prix"] = catalog.find(q.year or SETTINGS.default_year, q.round, "Race").gp
+            return [{"name": "incident_telemetry", "args": {"driver": driver, **args}}] + calls
+    return calls
+
+
 def answer(message: str, context: dict | None = None, history: list[dict] | None = None) -> Iterator[dict]:
     year = int((context or {}).get("year") or SETTINGS.default_year)
     today = datetime.now(timezone.utc).strftime("%d %B %Y")
@@ -180,7 +215,7 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
                               calendar=_calendar_note(year))
     content = llm.generate(hist + [{"role": "user", "parts": [{"text": message[:2000]}]}], plan_system,
                            [{"functionDeclarations": [t.schema() for t in tools.TOOLS]}])
-    calls = [p["functionCall"] for p in content["parts"] if "functionCall" in p][:5]
+    calls = _ensure_chart(message, [p["functionCall"] for p in content["parts"] if "functionCall" in p])[:5]
 
     # 2. compute
     items: dict[str, dict] = {}
@@ -261,7 +296,8 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
 
 def _describe(b: dict) -> str:
     if b["type"] in ("chart", "table"):
-        return f"{b['type']} '{b.get('title') or ''}'"
+        cap = f" ({b['caption']})" if b.get("caption") else ""
+        return f"{b['type']} '{b.get('title') or ''}'{cap}"
     return "written detail" if b["type"] == "text" else b["type"]
 
 

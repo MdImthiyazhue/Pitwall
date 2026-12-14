@@ -219,3 +219,12 @@ def test_fact_lookup_answers_from_the_infobox(monkeypatch):
     assert f["title"] == "Formula One Group" and hits[0][1]["value"] == "Liberty Media"
     lines, src = tools._fact_answer("Who is the team principal of Ferrari?", 0)
     assert "Benedetto Vigna" in lines[1] and "[1][2]" in lines[1] and src[1]["url"] == "https://www.bbc.com/sport/formula1/x"
+
+
+def test_telemetry_request_always_gets_its_chart():
+    q = "Show the telemetry of the lap where Norris got his penalty in Abu Dhabi, highlight the turn"
+    calls = agent._ensure_chart(q, [{"name": "session_incidents", "args": {"grand_prix": "Abu Dhabi", "driver": "NOR"}}])
+    assert calls[0] == {"name": "incident_telemetry", "args": {"driver": "NOR", "grand_prix": "Abu Dhabi"}}
+    planned = [{"name": "telemetry_comparison", "args": {"drivers": ["NOR", "RUS"]}}]
+    assert agent._ensure_chart(q, planned) == planned                      # already planned: left alone
+    assert agent._ensure_chart("Who won in Abu Dhabi?", []) == []

@@ -23,6 +23,12 @@ whole conversation, exports as a self-contained HTML report.
 4. **Verify:** Pitwall checks every number in that answer against its own results. Sentences with a number it
    did not produce are removed; if too much fails, Pitwall's own write-up is shown instead.
 
+Charts follow the request. Telemetry can be limited to chosen channels (speed, throttle, brake, gear, RPM, gap),
+laps and drivers, with turns highlighted on the traces and the track map (corner positions from the official
+circuit layout; chicanes are treated as one complex) and a close-up. Ask for "the lap where X got the penalty" and
+Pitwall finds the lap, turn and other car from the stewards' decision and race control, then shows both cars on
+that lap with a corner-by-corner readout. Per-lap charts (lap times, sectors, gaps, positions) take any lap range.
+
 The chart that supports the answer appears under it; everything else Pitwall computed is one click away, with
 sources collapsed at the bottom. Without a Gemini key the built-in engine answers on its own, unlimited.
 

@@ -175,3 +175,24 @@ def test_rate_limiter_window():
     assert all(lim.allow("k", 3, 60) for _ in range(3))
     assert not lim.allow("k", 3, 60)
     assert lim.remaining("k", 3, 60) == 0
+
+
+def test_corner_complexes_group_chicanes():
+    from pitwall.data import circuit
+    turns = {1: 892.0, 2: 950.0, 3: 1460.0, 6: 2526.0}
+    assert circuit.complexes(turns, [2, 1, 6, 9]) == [[1, 2], [6]]
+    assert circuit.name([1, 2]) == "Turns 1-2" and circuit.name([6]) == "Turn 6"
+
+
+def test_turn_stats_braking_point_survives_a_dropped_sample():
+    import numpy as np
+    import pandas as pd
+    from pitwall.analysis import telemetry
+    d = np.arange(0, 1500, 10.0)
+    speed = np.where(d < 700, 320, np.where(d < 900, 320 - (d - 700) * 1.2, 80 + (d - 900) * 0.3))
+    brake = ((d >= 700) & (d < 900)).astype(float) * 100
+    brake[(d >= 760) & (d < 790)] = 0                  # a 4 Hz dropout in the middle of the braking zone
+    g = pd.DataFrame({"distance": d, "speed": speed, "brake": brake, "throttle": np.where(brake > 0, 0, 100),
+                      "t": np.cumsum(10 / (speed / 3.6))})
+    s = telemetry._turn_stats(g, 900)
+    assert s["brake_at"] == 700 and round(s["min"]) == 80

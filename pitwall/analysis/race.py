@@ -337,3 +337,60 @@ def overtakes(ses: Session, **_) -> list[dict]:
         style(fig, 320, legend=False, y_title="Places gained (grid → finish)")
         blocks.append(B.chart(fig, "Places gained from the grid"))
     return blocks or [B.notice("No overtaking data for this session.", "warning")]
+
+
+LAP_METRICS = {"lap_time": ("Lap time (s)", "lap_time_s"), "sector_1": ("Sector 1 (s)", "s1"), "sector_2": ("Sector 2 (s)", "s2"),
+               "sector_3": ("Sector 3 (s)", "s3"), "speed_trap": ("Speed trap (km/h)", "st_speed"),
+               "position": ("Position", None), "gap_to_leader": ("Gap to leader (s)", None), "gap_between": ("Gap (s)", None),
+               "tyre_age": ("Tyre age (laps)", "tyre_age")}
+
+
+def lap_chart(ses: Session, drivers: list[str] | None = None, metric: str = "lap_time", lap_from: int | None = None,
+              lap_to: int | None = None, include_pit_laps: bool = False, **_) -> list[dict]:
+    """One metric per lap for chosen drivers and laps: the chart a user describes in words."""
+    metric = metric if metric in LAP_METRICS else "lap_time"
+    label, col = LAP_METRICS[metric]
+    pick = pick_drivers(ses, drivers, 4)
+    d = ses.drivers.set_index("code")
+    if metric in ("position",):
+        data = positions_by_lap(ses).rename(columns={"position": "value"})
+    elif metric in ("gap_to_leader", "gap_between"):
+        data = gaps_to_leader(ses).rename(columns={"gap": "value"})
+    else:
+        L = ses.laps.copy()
+        if not include_pit_laps:
+            L = L[~L["pit_in"] & ~L["pit_out"]]
+        data = L.assign(value=L[col])
+    data = data[data["code"].isin(pick)].dropna(subset=["value"])
+    if lap_from:
+        data = data[data["lap"] >= int(lap_from)]
+    if lap_to:
+        data = data[data["lap"] <= int(lap_to)]
+    fig = go.Figure()
+    if metric == "gap_between" and len(pick) >= 2:
+        a, b = pick[:2]
+        xa = data[data["code"] == a].set_index("lap")["cross"]
+        xb = data[data["code"] == b].set_index("lap")["cross"]
+        diff = (xb - xa).dt.total_seconds().dropna()
+        fig.add_trace(go.Scatter(x=diff.index, y=diff.values, mode="lines+markers", name=f"{b} behind {a}",
+                                 line=dict(color=d.at[a, "colour"], width=2), fill="tozeroy",
+                                 hovertemplate=f"lap %{{x}}: {b} %{{y:+.2f}} s behind {a}<extra></extra>"))
+        summary = (f"Gap between {a} and {b}" + (f", laps {lap_from or diff.index.min()}-{lap_to or diff.index.max()}" if len(diff) else "")
+                   + (f": from {diff.iat[0]:+.1f} s to {diff.iat[-1]:+.1f} s, largest {diff.abs().max():.1f} s on lap {int(diff.abs().idxmax())}." if len(diff) else ": no data."))
+        title = f"Gap: {b} to {a}"
+    else:
+        for code in pick:
+            g = data[data["code"] == code].sort_values("lap")
+            fig.add_trace(go.Scatter(x=g["lap"], y=g["value"], mode="lines+markers", name=code,
+                                     line=driver_line(d.at[code, "colour"], bool(d.at[code, "second"])),
+                                     marker=dict(size=5, color=d.at[code, "colour"]),
+                                     hovertemplate=f"{code} lap %{{x}}: %{{y:.3f}}<extra></extra>"))
+        stats = data.groupby("code")["value"].agg(["mean", "min", "max", "count"]).reindex(pick).dropna()
+        summary = f"{label} per lap" + (f", laps {lap_from or int(data['lap'].min())}-{lap_to or int(data['lap'].max())}" if len(data) else "") + ": " + \
+            "; ".join(f"{c} average {r['mean']:.3f}, best {r['min']:.3f} over {int(r['count'])} laps" for c, r in stats.iterrows()) + "."
+        title = f"{label}: {' vs '.join(pick)}"
+    style(fig, 420, x_title="Lap", y_title=label)
+    if metric == "position":
+        fig.update_yaxes(autorange="reversed", dtick=1)
+    return [B.text(summary), B.chart(fig, title, None if include_pit_laps or metric in ("position", "gap_to_leader", "gap_between")
+                                     else "Pit in- and out-laps left out.")]
