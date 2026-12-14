@@ -1,0 +1,12 @@
+.venv/
+cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+reports/*.html
+!reports/examples/
+.claude/
+web/node_modules/
+web/dist/
+deploy/.env
+.env

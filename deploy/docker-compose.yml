@@ -1,0 +1,30 @@
+# Production stack for a small always-on VM (e.g. Oracle Cloud Always Free).
+#   cd deploy && cp .env.example .env   # set DOMAIN and optional keys
+#   docker compose up -d --build
+services:
+  app:
+    build: ..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PITWALL_DATA_DIR: /app/cache
+    volumes:
+      - pitwall-data:/app/cache        # downloaded timing data survives restarts and rebuilds
+    expose: ["8000"]
+    mem_limit: 1g
+
+  caddy:                               # HTTPS with automatic Let's Encrypt certificates
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["80:80", "443:443"]
+    env_file: .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  pitwall-data:
+  caddy-data:
+  caddy-config:

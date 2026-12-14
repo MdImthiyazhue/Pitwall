@@ -1,0 +1,9 @@
+fastf1>=3.4.0
+numpy
+pandas
+fastapi
+scikit-learn
+joblib
+uvicorn
+pytest
+httpx

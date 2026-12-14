@@ -1,0 +1,323 @@
+"""HTTP API and web app host.
+
+    uvicorn pitwall.api:app --port 8000
+
+Built-in answers (the app's own engine) are unlimited. Answers that use the optional external model
+are limited per visitor and per day unless the request carries a valid X-Access-Key.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, report
+from . import blocks as B
+from .analysis import quali, race, season, telemetry, tyres
+from .config import SETTINGS
+from .data import catalog
+from .data.session import load
+from .data.store import DataUnavailable
+from .engine import ai
+from .engine import answer as engine
+
+log = logging.getLogger("pitwall")
+def warm_up() -> None:
+    """Prepare the latest race in the background so the first visitor gets an instant answer."""
+    def run():
+        try:
+            ref = catalog.latest_race(SETTINGS.default_year)
+            ses = load(ref.key)
+            _ = ses.laps, ses.results, ses.stints
+            tyres.analysis_for(ref)
+            engine.nlu.roster(SETTINGS.default_year)
+            log.info("warm-up done: %s", ref.label)
+        except Exception as exc:  # noqa: BLE001 - offline or no data: the app still starts
+            log.warning("warm-up skipped: %s", exc)
+    threading.Thread(target=run, daemon=True).start()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    warm_up()
+    yield
+
+
+app = FastAPI(title="Pitwall", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=2048)
+app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins, allow_methods=["GET", "POST"],
+                   allow_headers=["Content-Type", "X-Access-Key"])
+
+
+# --------------------------------------------------------------------------- limits
+class Limiter:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque] = defaultdict(deque)
+
+    def allow(self, key: str, limit: int, window_s: float) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits[key]
+            while q and now - q[0] > window_s:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
+
+    def remaining(self, key: str, limit: int, window_s: float) -> int:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits[key]
+            return max(0, limit - sum(1 for t in q if now - t <= window_s))
+
+
+LIMITS = Limiter()
+
+
+def client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+
+
+def has_access(request: Request) -> bool:
+    key = request.headers.get("x-access-key", "")
+    return bool(key) and key in SETTINGS.access_keys
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        if not has_access(request) and not LIMITS.allow("req:" + client_ip(request), SETTINGS.requests_per_ip_per_minute, 60):
+            return JSONResponse({"detail": "Too many requests; slow down a little."}, status_code=429)
+    return await call_next(request)
+
+
+# --------------------------------------------------------------------------- meta
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": __version__}
+
+
+@app.get("/api/meta")
+def meta(request: Request):
+    ip = client_ip(request)
+    return {"version": __version__, "default_year": SETTINGS.default_year, "years": [2026, 2025, 2024, 2023],
+            "ai": {"enabled": ai.available(), "unlimited": has_access(request),
+                   "remaining": None if has_access(request) else LIMITS.remaining("ai:" + ip, SETTINGS.ai_per_ip_per_hour, 3600)},
+            "examples": engine.EXAMPLES}
+
+
+@app.get("/api/auth")
+def auth(request: Request):
+    return {"valid": has_access(request)}
+
+
+# --------------------------------------------------------------------------- catalogue
+def _safe(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except DataUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.get("/api/seasons/{year}")
+def season_gps(year: int):
+    return {"year": year, "grands_prix": _safe(catalog.grands_prix, year)}
+
+
+@app.get("/api/sessions/{key}")
+def session_info(key: int):
+    ses = _safe(load, key)
+    d = ses.drivers
+    order = ses.finishing_order()
+    rank = {c: i for i, c in enumerate(order)}
+    drivers = [{"code": r.code, "name": r.name, "team": r.team, "colour": r.colour, "number": int(r.driver_number),
+                "headshot": r.headshot if isinstance(r.headshot, str) else None}
+               for r in d.itertuples()]
+    drivers.sort(key=lambda x: rank.get(x["code"], 99))
+    return {"session": ses.ref.to_dict(), "drivers": drivers}
+
+
+@app.get("/api/sessions/{key}/laps/{code}")
+def driver_laps(key: int, code: str):
+    ses = _safe(load, key)
+    L = ses.laps
+    L = L[(L["code"] == code.upper())].dropna(subset=["lap_time_s"])
+    best = L["lap_time_s"].min() if len(L) else None
+    return {"laps": [{"lap": int(r.lap), "time": B.fmt_lap(r.lap_time_s), "seconds": float(r.lap_time_s), "compound": r.compound,
+                      "best": bool(r.lap_time_s == best), "pit": bool(r.pit_in or r.pit_out)} for r in L.itertuples()]}
+
+
+# --------------------------------------------------------------------------- dashboard views
+SESSION_VIEWS = {
+    "overview": lambda ses, d, l: quali.results(ses) if ses.ref.is_quali else quali.practice(ses) if ses.ref.type == "Practice" else race.overview(ses),
+    "positions": lambda ses, d, l: race.positions(ses, d),
+    "gaps": lambda ses, d, l: race.gaps(ses, d),
+    "pace": lambda ses, d, l: race.pace(ses, d),
+    "strategy": lambda ses, d, l: race.strategy(ses, d),
+    "fastest": lambda ses, d, l: race.fastest(ses, d),
+    "race_control": lambda ses, d, l: race.race_control(ses),
+    "overtakes": lambda ses, d, l: race.overtakes(ses),
+    "telemetry": lambda ses, d, l: telemetry.compare(ses, d or ses.finishing_order()[:2], l),
+    "degradation": lambda ses, d, l: tyres.degradation(ses.ref, d),
+    "strategy_cost": lambda ses, d, l: tyres.strategy_cost(ses.ref, d),
+    "pit_losses": lambda ses, d, l: tyres.pit_losses(ses.ref),
+    "confounders": lambda ses, d, l: tyres.confounders(ses.ref),
+    "scorecard": lambda ses, d, l: tyres.scorecard(ses.ref),
+}
+
+
+def _csv(v: str | None) -> tuple:
+    return tuple(x.strip().upper() for x in (v or "").split(",") if x.strip())
+
+
+@functools.lru_cache(maxsize=256)
+def _view(key: int, view: str, drivers: tuple, laps: tuple) -> str:
+    ses = load(key)
+    blocks = SESSION_VIEWS[view](ses, list(drivers) or None, [int(x) for x in laps] or None)
+    return json.dumps({"blocks": blocks})
+
+
+@app.get("/api/sessions/{key}/views/{view}")
+def session_view(key: int, view: str, drivers: str | None = None, laps: str | None = None):
+    if view not in SESSION_VIEWS:
+        raise HTTPException(404, f"Unknown view '{view}'")
+    lap_t = tuple(x for x in _csv(laps) if x.isdigit())
+    try:
+        return Response(_view(key, view, _csv(drivers), lap_t), media_type="application/json")
+    except (LookupError, DataUnavailable) as exc:
+        return {"blocks": [B.notice(str(exc), "warning")]}
+    except Exception as exc:  # noqa: BLE001
+        log.exception("view %s failed", view)
+        return {"blocks": [B.notice(f"This view could not be built ({type(exc).__name__}).", "error")]}
+
+
+SEASON_VIEWS = {
+    "drivers": lambda y, d: season.standings(y, False, d),
+    "constructors": lambda y, d: season.standings(y, True),
+    "teammates": lambda y, d: season.teammates(y, d),
+    "driver": lambda y, d: season.driver_season(y, d or []),
+    "tyres": lambda y, d: season.tyre_season(y),
+}
+
+
+@functools.lru_cache(maxsize=64)
+def _season_view(year: int, view: str, drivers: tuple) -> str:
+    return json.dumps({"blocks": SEASON_VIEWS[view](year, list(drivers) or None)})
+
+
+@app.get("/api/season/{year}/views/{view}")
+def season_view(year: int, view: str, drivers: str | None = None):
+    if view not in SEASON_VIEWS:
+        raise HTTPException(404, f"Unknown view '{view}'")
+    try:
+        return Response(_season_view(year, view, _csv(drivers)), media_type="application/json")
+    except (LookupError, DataUnavailable) as exc:
+        return {"blocks": [B.notice(str(exc), "warning")]}
+
+
+# --------------------------------------------------------------------------- chat
+class ChatIn(BaseModel):
+    message: str = Field(..., max_length=800)
+    context: dict | None = None
+    history: list[dict] = Field(default_factory=list)
+    mode: str = "auto"          # auto: built-in engine, external model only if it can't parse | engine | ai
+
+
+def _sse(events: Iterator[dict]) -> Iterator[str]:
+    try:
+        for ev in events:
+            yield "data: " + json.dumps(ev, default=str) + "\n\n"
+    except Exception as exc:  # noqa: BLE001
+        log.exception("chat stream failed")
+        yield "data: " + json.dumps({"event": "block", "block": B.notice(f"Stream error: {exc}", "error")}) + "\n\n"
+        yield "data: " + json.dumps({"event": "done", "query": None}) + "\n\n"
+
+
+def _ai_allowed(request: Request) -> tuple[bool, str]:
+    if not ai.available():
+        return False, "The AI assistant is not configured on this server."
+    if has_access(request):
+        return True, ""
+    if not LIMITS.allow("ai:" + client_ip(request), SETTINGS.ai_per_ip_per_hour, 3600):
+        return False, "You've reached the hourly limit for AI answers. Built-in answers are still unlimited."
+    if not LIMITS.allow("ai:day", SETTINGS.ai_per_day, 86400):
+        return False, "Today's AI budget is used up. Built-in answers are still unlimited."
+    return True, ""
+
+
+def _chat_events(body: ChatIn, request: Request) -> Iterator[dict]:
+    ctx = engine.query_from_dict(body.context)
+    if body.mode != "ai":
+        events = engine.answer(body.message, ctx)
+        first = next(events)
+        not_understood = first.get("event") == "understood" and not first.get("confident")
+        if not (not_understood and ai.available() and body.mode == "auto"):
+            yield {"event": "source", "source": "engine"}
+            yield first
+            yield from events
+            return
+    ok, why = _ai_allowed(request)
+    if not ok:
+        yield {"event": "source", "source": "engine"}
+        yield {"event": "block", "block": B.notice(why, "info")}
+        yield from (e for e in engine.answer("help", ctx) if e.get("event") != "understood")
+        return
+    yield {"event": "source", "source": "ai"}
+    yield {"event": "status", "text": "Thinking…"}
+    try:
+        yield from ai.answer(body.message, ctx, body.history)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("AI answer failed: %s", exc)
+        yield {"event": "block", "block": B.notice(f"The AI assistant failed ({exc}). Here is what I can answer on my own:", "warning")}
+        yield from (e for e in engine.answer("help", ctx) if e.get("event") != "understood")
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn, request: Request):
+    return StreamingResponse(_sse(_chat_events(body, request)), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# --------------------------------------------------------------------------- reports
+class ReportIn(BaseModel):
+    title: str = Field("Pitwall report", max_length=200)
+    subtitle: str | None = Field(None, max_length=300)
+    blocks: list[dict] = Field(default_factory=list, max_length=400)
+
+
+@app.post("/api/report")
+def make_report(body: ReportIn):
+    doc = report.build(body.title, body.blocks, body.subtitle)
+    name = re.sub(r"[^a-z0-9]+", "-", body.title.lower()).strip("-")[:60] or "report"
+    return Response(doc, media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.html"'})
+
+
+# --------------------------------------------------------------------------- web app
+if SETTINGS.web_dir.exists():
+    app.mount("/assets", StaticFiles(directory=SETTINGS.web_dir / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = SETTINGS.web_dir / path
+        if path and f.is_file() and SETTINGS.web_dir in f.resolve().parents:
+            return FileResponse(f)
+        return FileResponse(SETTINGS.web_dir / "index.html")

@@ -1,0 +1,16 @@
+.git
+.github
+.claude
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+web/node_modules
+web/dist
+legacy
+reports/*.html
+cache/processed
+cache/fastf1_http_cache.sqlite
+*.log
+.env
+.env.*

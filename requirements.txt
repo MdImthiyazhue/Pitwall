@@ -1,0 +1,9 @@
+fastf1>=3.10
+pandas>=2.2
+numpy>=1.26
+scipy>=1.11
+statsmodels>=0.14
+plotly>=5.20
+requests>=2.31
+fastapi>=0.115
+uvicorn[standard]>=0.30

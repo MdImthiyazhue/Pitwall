@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pitwall"
+version = "2.0.0"
+description = "Post-race Formula 1 analysis: ask questions, get charts, telemetry and reports from official timing data."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastf1>=3.10",
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "statsmodels>=0.14",
+    "plotly>=5.20",
+    "requests>=2.31",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx2"]   # httpx2: FastAPI test client
+
+[project.scripts]
+tyredeg = "tyredeg.cli:main"
+pitwall-warm = "pitwall.warm:main"
+
+[tool.setuptools.packages.find]
+include = ["tyredeg*", "pitwall*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
