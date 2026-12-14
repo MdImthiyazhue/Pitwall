@@ -48,6 +48,10 @@ export type ChatEvent =
   | { event: "status"; text: string }
   | { event: "block"; block: Block }
   | { event: "suggestions"; items: string[] }
+  | { event: "tool"; id: string; label: string; state: "running" | "done" | "error" }
+  | { event: "answer"; markdown: string }
+  | { event: "answer_delta"; text: string }
+  | { event: "answer_reset" }
   | { event: "done"; query: QueryContext };
 
 /** POST a question and receive the answer as a stream of server-sent events. */

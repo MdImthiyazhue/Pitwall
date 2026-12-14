@@ -19,7 +19,7 @@ from ..data import catalog
 from ..data.session import load_ref
 from ..data.store import DataUnavailable
 from . import nlu
-from .nlu import SEASON_INTENTS, Query
+from .nlu import KNOWLEDGE_INTENTS, SEASON_INTENTS, Query
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ TITLES = {
     "fastest": "Fastest laps & speed", "race_control": "Race control", "weather": "Weather", "overtakes": "Overtakes",
     "quali": "Qualifying", "practice": "Practice", "telemetry": "Telemetry", "degradation": "Tyre degradation",
     "strategy_cost": "Strategy cost", "pit_losses": "Pit-stop losses", "confounders": "Fuel, traffic & conditions",
-    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "driver_race": "Driver's race", "standings": "Championship", "teammates": "Teammate head-to-head",
+    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "stewards": "Stewards & incidents", "rules": "Regulations", "knowledge": "F1 knowledge", "driver_race": "Driver's race", "standings": "Championship", "teammates": "Teammate head-to-head",
     "driver_season": "Driver season", "tyre_season": "Tyre wear across the season", "report": "Race report",
 }
 TYRE_INTENTS = {"degradation", "strategy_cost", "pit_losses", "confounders", "scorecard"}
@@ -177,6 +177,23 @@ def answer(text: str, context: Query | None = None) -> Iterator[dict]:
         return
     if q.intent == "unknown":
         q.intent = "overview"
+    if q.intent in KNOWLEDGE_INTENTS:
+        from . import knowledge
+        yield {"event": "context", "label": TITLES[q.intent], "title": TITLES[q.intent], "intent": q.intent,
+               "session": None, "drivers": q.drivers, "year": q.year}
+        yield {"event": "status", "text": "Searching the rulebook, stewards' decisions and articles…"}
+        try:
+            for b in knowledge.answer(q, text):
+                yield {"event": "block", "block": b}
+        except Exception as exc:  # noqa: BLE001
+            log.error("knowledge answer failed: %s", exc)
+            yield {"event": "block", "block": B.notice(f"The knowledge search failed ({type(exc).__name__}).", "error")}
+        follow = {"rules": ["What is the penalty for an unsafe release?", "How does the cost cap work?", "Who won the last race?"],
+                  "stewards": ["What does the rulebook say about leaving the track?", "Penalties in the last race", "Championship standings"],
+                  "knowledge": ["Who owns Formula One?", "What is the Concorde Agreement?", "Championship standings"]}[q.intent]
+        yield {"event": "suggestions", "items": follow}
+        yield {"event": "done", "query": q.to_dict()}
+        return
     ref = None
     try:
         if q.intent not in SEASON_INTENTS:

@@ -14,10 +14,22 @@ It works out the season, Grand Prix, session and drivers you mean, runs the anal
 data, and streams back an answer with charts, tables and follow-up questions. Any answer, or the
 whole conversation, exports as a self-contained HTML report.
 
-**No external AI is needed.** Pitwall's own question engine understands the questions and every
-number comes from its analyses, so answers are free, unlimited and cannot be invented. An optional
-Gemini fallback handles phrasing the engine cannot parse, and even then it may only call the same
-analyses.
+**How it answers.** With a Gemini key configured, an AI agent plans and writes: it decides which of Pitwall's
+analyses to run and which of its documents to read, then explains the result with numbered citations. It never
+answers from memory. Every number comes from Pitwall's own analysis of the timing data, and every rule, decision
+or fact from Pitwall's knowledge base, with links to the exact FIA page or document. Without a key (or when a
+visitor's AI allowance runs out) the built-in engine answers on its own: it understands the question, runs the
+same analyses and retrieves the governing clauses and decisions. Free and unlimited, but without the written
+synthesis.
+
+**Beyond the timing screen.** Pitwall's knowledge base holds:
+
+- the **FIA rulebook**: all six sections of the 2026 F1 Regulations (general, sporting, technical, two financial,
+  operational), the 2027 sporting regulations and the International Sporting Code, split into ~2,000 citable clauses;
+- the **stewards' decisions** of 2021-2026: every infringement, decision and right-of-review document, parsed into
+  structured incidents (driver, session, fact, rule cited, penalty, reasoning) so precedents can be compared;
+- **people, teams and business**: Wikipedia articles on drivers, team principals, officials, team ownership,
+  Liberty Media and FOM, the Concorde Agreement, the cost cap, famous controversies, and every season and race report.
 
 ## What it can answer
 
@@ -38,6 +50,9 @@ analyses.
 | Fastest laps and speed | *Fastest lap and top speeds at Monza* | Best laps, best sectors, ideal lap, speed traps |
 | Race control and weather | *Penalties and safety cars in Baku*, *Did it rain in Spa?* | Flags, penalties, deleted laps, track and air temperature, rain |
 | Overtakes | *Who made the most overtakes in Shanghai?* | Overtakes made and suffered, places gained from the grid |
+| Stewards and incidents | *Why was Norris penalised in Abu Dhabi? Was it fair?* | What happened (race control, data), the rule (article and page), the stewards' reasoning and precedent from similar cases; debated calls presented from both sides |
+| Regulations | *What does the rulebook say about leaving the track? How many power units can a driver use?* | The governing clauses with article numbers, edition and a link to the PDF page |
+| People and business | *Who owns Formula One? How does the cost cap work? Who is Ayao Komatsu?* | Answers from the knowledge base with sources |
 | Season | *Championship standings*, *Leclerc vs Hamilton head to head*, *How has Piastri done this season?* | Points progression, teammate head-to-heads, a driver's season, tyre wear by circuit |
 | Reports | *Give me a full report on the Las Vegas Grand Prix* | A multi-section debrief, exportable as HTML |
 
@@ -81,11 +96,17 @@ cd web && npm install && npm run build && cd ..             # the web app (Node 
 uvicorn pitwall.api:app --port 8000                         # open http://localhost:8000
 ```
 
+- **Knowledge base** (rulebook, stewards' decisions, articles), built once:
+  ```bash
+  python -m pitwall.knowledge.stewards_crawl --with-regulations 2026 2025 2024 2023 2022 2021   # FIA asks for 10 s between requests: hours
+  python -m pitwall.knowledge.ingest                                                             # parse, chunk, index (minutes)
+  ```
+- **AI agent:** put `GEMINI_API_KEY=...` in a `.env` file in the project folder (free key at aistudio.google.com).
 - `python -m pitwall.warm 2026` downloads every finished 2026 session once (about 30 minutes; OpenF1
   allows about 30 requests a minute). After that every answer is instant. Without it, a session
   downloads the first time someone asks about it (10-30 s).
 - For front-end development, run `npm run dev` in `web/` (port 5173, proxies `/api` to :8000).
-- `pytest -q` runs 34 offline tests: synthetic races with known answers, stubbed calendars, the
+- `pytest -q` runs 56 offline tests: synthetic races with known answers, stubbed calendars, the knowledge pipeline, the agent loop (simulated model), the
   telemetry maths and the API.
 - API docs: `http://localhost:8000/api/docs`.
 
@@ -258,7 +279,9 @@ comparisons: on a drying track the soft "improved" by 0.17 s per lap of age, whi
 ```
 pitwall/             the application
   api.py             FastAPI: REST views, streaming chat (SSE), reports, rate limits, serves the web app
-  engine/            nlu.py (question → intent + entities), answer.py (run + follow-ups), ai.py (optional Gemini)
+  agent/             agent.py (Gemini plans tool calls and writes cited answers), tools.py (the analyses and searches it may call), llm.py
+  knowledge/         rulebook + stewards' decisions + Wikipedia: crawl, parse (regulations.py, stewards.py), BM25 index
+  engine/            built-in engine without a model: nlu.py (question → intent + entities), answer.py, knowledge.py
   analysis/          race.py, quali.py, telemetry.py, tyres.py, season.py: each returns answer blocks
   data/              store.py (OpenF1 client, cache, rate limit), catalog.py, session.py, telemetry.py
   blocks.py charts.py report.py warm.py
@@ -278,6 +301,6 @@ of [formula-chat](https://github.com/IAmTomShaw/formula-chat), the race banner a
 [f1-race-report](https://github.com/IAmTomShaw/f1-race-report) and the lap-trace panels of
 [racing-lap-trace-python](https://github.com/IAmTomShaw/racing-lap-trace-python). No code was copied.
 
-Data: [OpenF1](https://openf1.org), [FastF1](https://docs.fastf1.dev/) and Jolpica (Ergast). Pitwall is
+Data: [OpenF1](https://openf1.org), [FastF1](https://docs.fastf1.dev/) and Jolpica (Ergast). Regulations and stewards' decisions: published by the FIA (fia.com), fetched at the 10-second crawl delay its robots.txt requests. Articles: Wikipedia, CC BY-SA 4.0. Pitwall is
 unofficial and not associated with Formula 1. F1, FORMULA 1 and related marks belong to Formula One
 Licensing B.V.

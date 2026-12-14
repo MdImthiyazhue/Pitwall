@@ -1,8 +1,8 @@
 import clsx from "clsx";
-import { AlertTriangle, Info, OctagonAlert, Sparkles } from "lucide-react";
+import { AlertTriangle, BookOpen, ExternalLink, FileText, Gavel, Info, LineChart, OctagonAlert, Sparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Block } from "../lib/types";
+import type { Block, Source } from "../lib/types";
 import { PlotChart } from "./PlotChart";
 
 export function Card({ title, caption, children, className }: { title?: string | null; caption?: string | null; children: React.ReactNode; className?: string }) {
@@ -19,11 +19,66 @@ export function Card({ title, caption, children, className }: { title?: string |
   );
 }
 
-function Text({ md }: { md: string }) {
+/** Markdown with [n] citations turned into small links to the numbered sources. */
+export function Text({ md, sources }: { md: string; sources?: Source[] }) {
+  const byN = new Map((sources ?? []).map((s) => [s.n, s]));
+  // [3] and [1, 2] both become links to the numbered sources
+  const linked = sources?.length
+    ? md.replace(/\[(\d+(?:\s*,\s*\d+)*)\](?!\()/g, (m, list: string) =>
+        list.split(/\s*,\s*/).every((n) => byN.has(Number(n))) ? list.split(/\s*,\s*/).map((n) => `[${n}](#cite-${n})`).join("") : m)
+    : md;
   return (
     <div className="prose-pw text-[15px] text-ink/90">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{md}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+        a: ({ href, children }) => {
+          if (href?.startsWith("#cite-")) {
+            const s = byN.get(Number(href.slice(6)));
+            return (
+              <a href={s?.url ?? "#sources"} target={s?.url ? "_blank" : undefined} rel="noreferrer" title={s?.title}
+                className="mx-0.5 inline-flex -translate-y-1 items-center rounded bg-white/10 px-1 text-[10px] font-semibold leading-4 text-ink no-underline hover:bg-accent/40">
+                {children}
+              </a>
+            );
+          }
+          return <a href={href} target="_blank" rel="noreferrer" className="text-info underline decoration-info/40 underline-offset-2">{children}</a>;
+        },
+      }}>{linked}</ReactMarkdown>
     </div>
+  );
+}
+
+const KIND_ICON: Record<string, typeof FileText> = { regulation: BookOpen, stewards: Gavel, article: FileText, analysis: LineChart };
+const KIND_LABEL: Record<string, string> = { regulation: "FIA regulation", stewards: "Stewards' decision", article: "Article", analysis: "Pitwall analysis" };
+
+export function Sources({ items }: { items: Source[] }) {
+  const shown = items.some((s) => s.cited) ? [...items].sort((a, b) => Number(!!b.cited) - Number(!!a.cited)) : items;
+  return (
+    <section id="sources" className="rounded-2xl border border-line bg-card/60 p-4">
+      <div className="eyebrow mb-2">Sources</div>
+      <ol className="flex flex-col gap-1.5">
+        {shown.map((s) => {
+          const Icon = KIND_ICON[s.kind] ?? FileText;
+          const inner = (
+            <>
+              <span className="mt-0.5 w-6 shrink-0 text-right font-mono text-[11px] text-muted">[{s.n}]</span>
+              <Icon className="mt-0.5 size-3.5 shrink-0 text-accent/80" />
+              <span className="min-w-0">
+                <span className="text-[13px] text-ink/90">{s.title}</span>
+                <span className="ml-2 text-[11px] text-faint">{KIND_LABEL[s.kind] ?? s.kind}</span>
+                {s.snippet && <span className="block truncate text-xs text-muted">{s.snippet}</span>}
+              </span>
+              {s.url && <ExternalLink className="ml-auto mt-0.5 size-3.5 shrink-0 text-faint" />}
+            </>
+          );
+          return (
+            <li key={s.n} className={clsx(!s.cited && items.some((x) => x.cited) && "opacity-60")}>
+              {s.url ? <a href={s.url} target="_blank" rel="noreferrer" className="flex gap-2 rounded-lg px-1 py-0.5 hover:bg-white/[0.04]">{inner}</a>
+                : <div className="flex gap-2 px-1 py-0.5">{inner}</div>}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
@@ -116,10 +171,17 @@ export function BlockView({ block, onAsk }: { block: Block; onAsk?: (q: string) 
     case "chart": return <Card title={block.title} caption={block.caption}><PlotChart figure={block.figure} /></Card>;
     case "table": return <Table b={block} />;
     case "suggestions": return <Suggestions items={block.items} onPick={onAsk} />;
+    case "sources": return <Sources items={block.items} />;
     default: return null;
   }
 }
 
 export function Blocks({ blocks, onAsk }: { blocks: Block[]; onAsk?: (q: string) => void }) {
-  return <div className="flex flex-col gap-3.5">{blocks.map((b, i) => <BlockView key={i} block={b} onAsk={onAsk} />)}</div>;
+  // Text blocks may carry [n] citations to a sources block in the same answer.
+  const sources = (blocks.find((b) => b.type === "sources") as Extract<Block, { type: "sources" }> | undefined)?.items;
+  return (
+    <div className="flex flex-col gap-3.5">
+      {blocks.map((b, i) => b.type === "text" && sources ? <Text key={i} md={b.markdown} sources={sources} /> : <BlockView key={i} block={b} onAsk={onAsk} />)}
+    </div>
+  );
 }

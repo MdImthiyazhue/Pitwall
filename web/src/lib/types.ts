@@ -5,7 +5,11 @@ export type Block =
   | { type: "chart"; title?: string | null; caption?: string | null; figure: { data: unknown[]; layout: Record<string, unknown> } }
   | { type: "table"; title?: string | null; caption?: string | null; columns: string[]; rows: (string | number | null)[][] }
   | { type: "podium"; entries: { position: number; code: string; name: string; team: string; colour: string; time?: string }[] }
-  | { type: "suggestions"; items: string[] };
+  | { type: "suggestions"; items: string[] }
+  | { type: "sources"; items: Source[] };
+
+export type Source = { n: number; title: string; url: string | null; kind: string; snippet?: string; cited?: boolean };
+export type Step = { id: string; label: string; state: "running" | "done" | "error" };
 
 export type SessionInfo = {
   key: number; meeting_key: number; year: number; round: number; gp: string; name: string; type: string;
@@ -31,11 +35,13 @@ export type ChatMessage =
   | {
       id: string; role: "assistant"; blocks: Block[]; status?: string | null; context?: AnswerContext | null;
       source?: "engine" | "ai"; suggestions?: string[]; done: boolean; question: string;
+      answer?: string; steps?: Step[];
     };
 
 export type Conversation = { id: string; title: string; updated: number; messages: ChatMessage[]; context: QueryContext };
 
 export type Meta = {
   version: string; default_year: number; years: number[];
-  ai: { enabled: boolean; unlimited: boolean; remaining: number | null }; examples: string[];
+  ai: { enabled: boolean; model: string | null; unlimited: boolean; remaining: number | null }; examples: string[];
+  knowledge: { chunks: number; by_kind: Record<string, number>; decisions: number };
 };

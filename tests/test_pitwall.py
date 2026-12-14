@@ -157,6 +157,7 @@ def test_api_health_report_and_help(stub_season, monkeypatch):
     from fastapi.testclient import TestClient
     from pitwall import api
     monkeypatch.setattr(api, "warm_up", lambda: None)
+    monkeypatch.setattr(api.llm, "available", lambda: False)      # offline: never call the real model
     c = TestClient(api.app)
     assert c.get("/api/health").json()["ok"]
     r = c.post("/api/report", json={"title": "My report", "blocks": [{"type": "text", "markdown": "hello"}]})

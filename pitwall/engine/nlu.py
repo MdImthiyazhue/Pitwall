@@ -62,9 +62,21 @@ INTENTS: list[tuple[str, float, list[str]]] = [
                         r"\b(circuits?|tracks?)\b.*\b(hardest|toughest|easiest)\b.*\btyres?\b", r"\btyre season\b"]),
     ("overview", 2, [r"\bwho won\b", r"\bwinner\b", r"\bwin\b", r"\bresults?\b", r"\bwhat happened\b", r"\bsummary\b", r"\brecap\b", r"\bpodium\b",
                      r"\bclassification\b", r"\bfinish(ed)?\b", r"\bhow did\b.*\b(go|do)\b", r"\boverview\b"]),
+    ("stewards", 5, [r"\bstewards?\b", r"\bwhy (was|were|did|is)\b.*\b(penali[sz]ed|penalty|punished|reprimanded|disqualified|investigated)",
+                     r"\bright of review\b", r"\bappeal(ed|s)?\b", r"\bcontrovers", r"\bprecedent", r"\b(fair|unfair|harsh|lenient|consistent|inconsistent)\b",
+                     r"\b(decision|verdict|ruling)s?\b"]),
+    ("rules", 4, [r"\brules?\b", r"\brule ?books?\b", r"\bregulations?\b", r"\barticle\s+[a-f]?\d", r"\b(allowed|legal|illegal|permitted|banned|mandatory)\b",
+                  r"\bwhat happens (if|when)\b", r"\bhow many (power units|engines|tyres|tires|sets|gearboxes)\b", r"\b(cost|budget) cap\b",
+                  r"\bparc ferm", r"\bsporting code\b", r"\bminimum weight\b", r"\bpenalty for\b", r"\bis it (legal|allowed)\b",
+                  r"\bcan (a|the) (driver|team|car)\b"]),
+    ("knowledge", 3, [r"^who (is|was|are|were)\b(?! (on|the|leading|ahead|behind|faster|slower|quicker|first|second|third|last|in|at|p\d))", r"\bwho owns\b", r"\bowner(ship)?\b", r"\bteam principal\b", r"\bhistory of\b",
+                      r"\bfounded\b", r"\bsponsor", r"\bbusiness\b", r"\bcontracts?\b", r"\bsalar(y|ies)\b", r"\bliberty media\b",
+                      r"\bconcorde\b", r"\bdomenicali\b", r"\bben sulayem\b", r"\bbiography\b", r"\bjoin(ed|ing)? (the )?(sport|grid|f1)\b",
+                      r"\b(revenue|money|prize|commercial|broadcast)", r"\bwhy did .* (leave|join|sign|sack|fire)"]),
 ]
 
 SEASON_INTENTS = {"standings", "teammates", "driver_season", "tyre_season"}
+KNOWLEDGE_INTENTS = {"stewards", "rules", "knowledge"}
 NEEDS_DRIVER = {"strategy_cost", "telemetry", "driver_season"}
 INTENT_SESSION = {"quali": "Qualifying", "practice": "Practice 2"}
 
@@ -216,6 +228,8 @@ def parse(text: str, context: Query | None = None, default_year: int | None = No
 
 def _resolve_intent(q: Query, t: str) -> None:
     """Tie-breaks that keywords alone get wrong."""
+    if q.intent in KNOWLEDGE_INTENTS:
+        return
     if q.teams and not q.drivers and q.intent in ("unknown", "overview", "strategy_cost", "scorecard") \
             and not re.search(r"\b(season|this year|so far|championship|standings)\b", t):
         q.intent = "team_compare"            # "How did McLaren finish ahead of Ferrari?", "How did Ferrari do in Monza?"

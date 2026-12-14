@@ -10,6 +10,7 @@ web/dist
 legacy
 reports/*.html
 cache/processed
+cache/knowledge/raw
 cache/fastf1_http_cache.sqlite
 *.log
 .env

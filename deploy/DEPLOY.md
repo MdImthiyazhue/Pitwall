@@ -45,7 +45,13 @@ in five minutes and accept a cold start.
    docker compose exec app python -m pitwall.warm 2026
    ```
    Data lives in the `pitwall-data` volume and survives restarts and upgrades.
-6. **Update later:** `git pull && docker compose up -d --build`.
+6. **Build the knowledge base** (rulebook, stewards' decisions, articles). The decision download takes hours because
+   the FIA asks for 10 seconds between requests; it runs in the background and resumes where it stopped:
+   ```bash
+   docker compose exec -d app sh -c "python -m pitwall.knowledge.stewards_crawl --with-regulations 2026 2025 2024 2023 2022 2021 && python -m pitwall.knowledge.ingest"
+   ```
+   Or build it on your own computer first: `cache/knowledge/chunks.jsonl` and `decisions.jsonl` are copied into the image.
+7. **Update later:** `git pull && docker compose up -d --build`.
 
 ## Option B: Render (five minutes, sleeps when idle)
 
@@ -62,8 +68,9 @@ and in Render create a web service from that *existing image* rather than from t
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GEMINI_API_KEY` | empty | Enables the optional AI fallback for questions the built-in engine cannot parse. Free key at aistudio.google.com. |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Model used for the fallback. |
+| `GEMINI_API_KEY` | empty | Enables the AI agent (plans tool calls, writes cited answers). Free key at aistudio.google.com. Without it the built-in engine answers. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model the agent uses (a fast lite model keeps answers quick). |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.1-flash-lite,gemini-3.8-flash,gemini-3.5-flash` | Tried in order when the main model is overloaded or retired. |
 | `PITWALL_ACCESS_KEYS` | empty | Comma-separated keys. Visitors who enter one (sidebar → *Access*) get unlimited AI answers. |
 | `PITWALL_AI_PER_IP_PER_HOUR` | 10 | AI answers per visitor per hour without a key. |
 | `PITWALL_AI_PER_DAY` | 300 | AI answers per day across all anonymous visitors (your spend cap). |

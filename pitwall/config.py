@@ -8,6 +8,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _load_dotenv(path: Path) -> None:
+    """Read KEY=VALUE lines from .env into the environment (real environment variables win)."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv(ROOT / ".env")
+
+
 def _env_list(name: str) -> list[str]:
     return [x.strip() for x in os.environ.get(name, "").split(",") if x.strip()]
 
@@ -18,7 +35,10 @@ class Settings:
     web_dir: Path = Path(os.environ.get("PITWALL_WEB_DIR", ROOT / "web" / "dist"))
     # Optional language model for questions the built-in engine cannot parse.
     gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "")
-    gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    # Tried in order when the main model is overloaded (503) or retired (404).
+    gemini_fallbacks: list[str] = field(default_factory=lambda: _env_list("GEMINI_FALLBACK_MODELS") or ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"])
+    gemini_thinking: str = os.environ.get("GEMINI_THINKING", "low")      # low = faster tool planning; "" = model default
     # People holding one of these keys get unlimited AI use (header X-Access-Key).
     access_keys: list[str] = field(default_factory=lambda: _env_list("PITWALL_ACCESS_KEYS"))
     # Limits for AI (external model) answers by anonymous visitors. Built-in answers are unlimited.

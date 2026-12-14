@@ -101,9 +101,12 @@ export function Layout() {
         <div className="flex items-center justify-between">
           <span className="inline-flex items-center gap-1.5"><BarChart3 className="size-3.5" /> Built-in engine · unlimited</span>
         </div>
+        <div className="mt-1 text-faint">
+          Knowledge: {meta?.knowledge ? `${meta.knowledge.by_kind.regulation ?? 0} rule clauses · ${meta.knowledge.decisions} stewards' docs · ${meta.knowledge.by_kind.wiki ?? 0} articles` : "–"}
+        </div>
         <div className="mt-1.5 flex items-center justify-between">
           <span className={clsx("inline-flex items-center gap-1.5", meta?.ai.enabled ? "text-ai" : "text-faint")}>
-            ● AI assist {meta?.ai.enabled ? (meta.ai.unlimited ? "· unlimited" : `· ${meta.ai.remaining ?? 0}/h left`) : "· off"}
+            ● AI {meta?.ai.enabled ? (meta.ai.unlimited ? "· unlimited" : `· ${meta.ai.remaining ?? 0}/h left`) : "· off"}
           </span>
           <button onClick={() => setDialog(true)} className="inline-flex items-center gap-1 text-muted hover:text-white"><KeyRound className="size-3.5" />Access</button>
         </div>

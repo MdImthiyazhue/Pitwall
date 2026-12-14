@@ -31,7 +31,8 @@ from .config import SETTINGS
 from .data import catalog
 from .data.session import load
 from .data.store import DataUnavailable
-from .engine import ai
+from .agent import agent, llm
+from .knowledge import index as kb
 from .engine import answer as engine
 
 log = logging.getLogger("pitwall")
@@ -117,9 +118,17 @@ def health():
 def meta(request: Request):
     ip = client_ip(request)
     return {"version": __version__, "default_year": SETTINGS.default_year, "years": [2026, 2025, 2024, 2023],
-            "ai": {"enabled": ai.available(), "unlimited": has_access(request),
+            "knowledge": _kb_stats(),
+            "ai": {"enabled": llm.available(), "model": SETTINGS.gemini_model if llm.available() else None, "unlimited": has_access(request),
                    "remaining": None if has_access(request) else LIMITS.remaining("ai:" + ip, SETTINGS.ai_per_ip_per_hour, 3600)},
             "examples": engine.EXAMPLES}
+
+
+def _kb_stats() -> dict:
+    try:
+        return kb.stats()
+    except Exception:  # noqa: BLE001
+        return {"chunks": 0, "by_kind": {}, "decisions": 0}
 
 
 @app.get("/api/auth")
@@ -238,7 +247,7 @@ class ChatIn(BaseModel):
     message: str = Field(..., max_length=800)
     context: dict | None = None
     history: list[dict] = Field(default_factory=list)
-    mode: str = "auto"          # auto: built-in engine, external model only if it can't parse | engine | ai
+    mode: str = "auto"          # auto: the AI agent when configured and within limits, else the built-in engine | engine
 
 
 def _sse(events: Iterator[dict]) -> Iterator[str]:
@@ -252,7 +261,7 @@ def _sse(events: Iterator[dict]) -> Iterator[str]:
 
 
 def _ai_allowed(request: Request) -> tuple[bool, str]:
-    if not ai.available():
+    if not llm.available():
         return False, "The AI assistant is not configured on this server."
     if has_access(request):
         return True, ""
@@ -263,31 +272,35 @@ def _ai_allowed(request: Request) -> tuple[bool, str]:
     return True, ""
 
 
+def _engine_events(body: ChatIn, prefix: dict | None = None) -> Iterator[dict]:
+    yield {"event": "source", "source": "engine"}
+    if prefix:
+        yield {"event": "block", "block": prefix}
+    yield from (e for e in engine.answer(body.message, engine.query_from_dict(body.context)) if e.get("event") != "understood")
+
+
 def _chat_events(body: ChatIn, request: Request) -> Iterator[dict]:
-    ctx = engine.query_from_dict(body.context)
-    if body.mode != "ai":
-        events = engine.answer(body.message, ctx)
-        first = next(events)
-        not_understood = first.get("event") == "understood" and not first.get("confident")
-        if not (not_understood and ai.available() and body.mode == "auto"):
-            yield {"event": "source", "source": "engine"}
-            yield first
-            yield from events
-            return
+    """The AI agent plans and writes when configured; the built-in engine answers otherwise (and as a fallback)."""
+    if body.mode == "engine" or not llm.available():
+        yield from _engine_events(body)
+        return
     ok, why = _ai_allowed(request)
     if not ok:
-        yield {"event": "source", "source": "engine"}
-        yield {"event": "block", "block": B.notice(why, "info")}
-        yield from (e for e in engine.answer("help", ctx) if e.get("event") != "understood")
+        yield from _engine_events(body, B.notice(why + " This answer comes from the built-in engine.", "info"))
         return
     yield {"event": "source", "source": "ai"}
-    yield {"event": "status", "text": "Thinking…"}
+    produced = False
     try:
-        yield from ai.answer(body.message, ctx, body.history)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("AI answer failed: %s", exc)
-        yield {"event": "block", "block": B.notice(f"The AI assistant failed ({exc}). Here is what I can answer on my own:", "warning")}
-        yield from (e for e in engine.answer("help", ctx) if e.get("event") != "understood")
+        for ev in agent.answer(body.message, body.context, body.history):
+            produced = produced or ev.get("event") in ("block", "answer")
+            yield ev
+    except llm.LLMError as exc:
+        log.warning("agent failed: %s", exc)
+        if produced:
+            yield {"event": "answer", "markdown": f"_The AI assistant stopped early ({exc}). The analyses above are complete._"}
+            yield {"event": "done", "query": body.context}
+        else:
+            yield from _engine_events(body, B.notice(f"{exc} This answer comes from the built-in engine.", "warning"))
 
 
 @app.post("/api/chat")
