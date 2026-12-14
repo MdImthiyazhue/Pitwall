@@ -1,15 +1,17 @@
 # Production stack for a small always-on VM (e.g. Oracle Cloud Always Free).
 #   cd deploy && cp .env.example .env   # set DOMAIN and optional keys
-#   docker compose up -d --build
+#   docker compose up -d                # pulls the image GitHub builds (see .github/workflows/deploy.yml)
+#   docker compose up -d --build        # or build it on the VM instead
 services:
   app:
+    image: ${PITWALL_IMAGE:-ghcr.io/mdimthiyazhue/pitwall:latest}
     build: ..
     restart: unless-stopped
     env_file: .env
     environment:
       PITWALL_DATA_DIR: /app/cache
     volumes:
-      - pitwall-data:/app/cache        # downloaded timing data survives restarts and rebuilds
+      - pitwall-data:/app/cache        # timing data and knowledge base survive restarts and upgrades
     expose: ["8000"]
     mem_limit: 1g
 
@@ -26,5 +28,6 @@ services:
 
 volumes:
   pitwall-data:
+    name: pitwall-data                 # fixed name: deploy/seed-server.ps1 copies data into it
   caddy-data:
   caddy-config:

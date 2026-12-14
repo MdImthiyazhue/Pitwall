@@ -19,41 +19,51 @@ in five minutes and accept a cold start.
 
 ---
 
-## Option A: Oracle Cloud Always Free (always on)
+## Option A: Oracle Cloud Always Free (always on), deployed from GitHub
 
-1. **Create the VM.** In the Oracle Cloud console: *Compute → Instances → Create instance*.
-   Image: Ubuntu 24.04. Shape: *Ampere (VM.Standard.A1.Flex)*, 1-2 OCPU, 6+ GB memory (inside the free allowance).
-   Download the SSH key it offers.
+Once set up, every push to `main` that passes the tests is built by GitHub Actions (natively for Oracle's Arm
+VMs), published to GitHub's container registry and rolled out to the VM, with a health check
+(`.github/workflows/deploy.yml`). Your Gemini key stays in `deploy/.env` on the VM; GitHub never sees it.
+
+1. **Create the VM.** Oracle Cloud console: *Compute → Instances → Create instance*. Image: Ubuntu 24.04.
+   Shape: *Ampere (VM.Standard.A1.Flex)*, 2 OCPU and 12 GB memory (inside the Always Free allowance).
+   Under *Add SSH keys* choose *Generate a key pair* and **download the private key** (e.g. to
+   `%USERPROFILE%\.ssh\oracle_pitwall`). Note the VM's public IP.
 2. **Open the web ports.** *Networking → Virtual cloud networks → your VCN → Security list → Add ingress rules*:
-   TCP 80 and 443 from `0.0.0.0/0`. On the VM itself Ubuntu's firewall also blocks them, so run:
+   TCP 80 and 443 from `0.0.0.0/0`. Ubuntu's own firewall blocks them too, so on the VM run:
    ```bash
    sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT && sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
    sudo apt-get install -y iptables-persistent && sudo netfilter-persistent save
    ```
-3. **Give it a name.** HTTPS needs a hostname. A free one: create `yourname.duckdns.org` at duckdns.org and
-   point it at the VM's public IP (or use your own domain's DNS A record).
-4. **Install Docker and start Pitwall.**
+3. **Give it a name.** HTTPS needs a hostname. Free: create `yourname.duckdns.org` at duckdns.org and point it at
+   the VM's public IP (or add an A record in your own domain's DNS).
+4. **Install Docker and the configuration** (connect with `ssh -i <key> ubuntu@<IP>`):
    ```bash
    curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER && newgrp docker
-   git clone <your repository URL> pitwall && cd pitwall/deploy
-   cp .env.example .env && nano .env        # set DOMAIN; optionally GEMINI_API_KEY and PITWALL_ACCESS_KEYS
-   docker compose up -d --build
+   git clone https://github.com/MdImthiyazhue/Pitwall.git ~/pitwall && cd ~/pitwall/deploy
+   cp .env.example .env && nano .env        # set DOMAIN; GEMINI_API_KEY and PITWALL_ACCESS_KEYS as you like
    ```
-   Caddy fetches a Let's Encrypt certificate automatically. Open `https://<DOMAIN>`.
-5. **Preload the season** (recommended, ~30 min once, respects OpenF1's rate limit) so every answer is instant:
-   ```bash
-   docker compose exec app python -m pitwall.warm 2026
+   The deploy job expects the checkout at `~/pitwall`.
+5. **Connect GitHub to the VM.** In the repository: *Settings → Secrets and variables → Actions*:
+   - *Variables*: `ORACLE_HOST` = the VM's IP or hostname, `ORACLE_USER` = `ubuntu`,
+     `PITWALL_URL` = `https://yourname.duckdns.org` (shown on each deployment).
+   - *Secrets*: `ORACLE_SSH_KEY` = the whole private key file's text (including the BEGIN/END lines).
+   Then *Actions → deploy → Run workflow*. It builds the image, starts Pitwall and Caddy on the VM (Caddy fetches a
+   Let's Encrypt certificate) and waits until the app reports healthy. Open `https://<DOMAIN>`.
+6. **Copy your data to the server once** (from this project folder on your computer), so it answers everything
+   immediately instead of re-downloading timing data and stewards' decisions for hours:
+   ```powershell
+   .\deploy\seed-server.ps1 -Server <IP or hostname> -Key $HOME\.ssh\oracle_pitwall
    ```
-   Data lives in the `pitwall-data` volume and survives restarts and upgrades.
-6. **Build the knowledge base** (rulebook, stewards' decisions, articles). The decision download takes hours because
-   the FIA asks for 10 seconds between requests; it runs in the background and resumes where it stopped:
-   ```bash
-   docker compose exec -d app sh -c "python -m pitwall.knowledge.stewards_crawl --with-regulations 2026 2025 2024 2023 2022 2021 && python -m pitwall.knowledge.ingest"
-   ```
-   Or build it on your own computer first: `cache/knowledge/chunks.jsonl` and `decisions.jsonl` are copied into the image.
-   After that, nothing to run by hand: after every race the server fetches new stewards' decisions and Wikipedia
-   updates itself (see *Keeping data current* below).
-7. **Update later:** `git pull && docker compose up -d --build`.
+   It copies the knowledge base, timing data, tyre models and news archive (never `.env` or keys) into the
+   `pitwall-data` volume and restarts the app. Without it, the server can build everything itself:
+   `docker compose exec app python -m pitwall.warm 2026` (~30 min) and
+   `docker compose exec -d app sh -c "python -m pitwall.knowledge.stewards_crawl --with-regulations 2026 2025 2024 2023 2022 2021 && python -m pitwall.knowledge.ingest"` (hours: the FIA asks for 10 s between requests).
+7. **Updates:** push to `main`. Nothing to run on the VM; after every race the server also refreshes stewards'
+   decisions and Wikipedia itself (see *Keeping data current*). To deploy by hand instead:
+   `cd ~/pitwall/deploy && git pull && docker compose pull && docker compose up -d`. The image lives at
+   `ghcr.io/mdimthiyazhue/pitwall`; if it is private (GitHub's default for new packages) a manual pull needs
+   `docker login ghcr.io`, or make it public under *your profile → Packages → pitwall → Package settings*.
 
 ## Option B: Render (five minutes, sleeps when idle)
 
