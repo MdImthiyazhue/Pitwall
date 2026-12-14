@@ -44,8 +44,8 @@ def load_manifest() -> dict:
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
-def season_events(year: int) -> list[tuple[str, str]]:
-    page = fetch.get(f"{BASE}{CHAMP}/season/{SEASON_PATH[year]}", suffix=".html").decode("utf-8", "replace")
+def season_events(year: int, refresh: bool = False) -> list[tuple[str, str]]:
+    page = fetch.get(f"{BASE}{CHAMP}/season/{SEASON_PATH[year]}", suffix=".html", refresh=refresh).decode("utf-8", "replace")
     vals = re.findall(rf'value="({re.escape(CHAMP)}/season/{SEASON_PATH[year]}/event/[^"]+)"', page)
     out = []
     for v in dict.fromkeys(vals):
@@ -56,8 +56,8 @@ def season_events(year: int) -> list[tuple[str, str]]:
     return out
 
 
-def event_documents(path: str) -> list[dict]:
-    page = fetch.get(BASE + path, suffix=".html").decode("utf-8", "replace")
+def event_documents(path: str, refresh: bool = False) -> list[dict]:
+    page = fetch.get(BASE + path, suffix=".html", refresh=refresh).decode("utf-8", "replace")
     docs = []
     for m in re.finditer(r'href="([^"]+\.pdf)"', page):
         url = urljoin(BASE, html.unescape(m.group(1)))
@@ -82,14 +82,20 @@ def download_regulations() -> None:
             print(f"  ! {r['title']}: {exc}", flush=True)
 
 
-def crawl(years: list[int]) -> None:
+def crawl(years: list[int], only=None) -> int:
+    """Download new decision documents. only(year, event_name) -> True limits the crawl to those events and
+    re-reads their (and the season's) listing pages, so documents published since the last crawl are found.
+    Returns the number of new documents."""
     man = load_manifest()
+    total = 0
     for year in years:
-        events = season_events(year)
+        events = season_events(year, refresh=only is not None)
+        if only is not None:
+            events = [(n, pth) for n, pth in events if only(year, n)]
         print(f"{year}: {len(events)} events", flush=True)
         for name, path in events:
             try:
-                docs = event_documents(path)
+                docs = event_documents(path, refresh=only is not None)
             except Exception as exc:  # noqa: BLE001 - keep going with the other events
                 print(f"  ! {name}: {exc}", flush=True)
                 continue
@@ -107,7 +113,9 @@ def crawl(years: list[int]) -> None:
                 if new % 10 == 0:
                     manifest_path().write_text(json.dumps(man, indent=1), encoding="utf-8")
             manifest_path().write_text(json.dumps(man, indent=1), encoding="utf-8")
+            total += new
             print(f"  {year} {name}: {len(docs)} decision documents ({new} new)", flush=True)
+    return total
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,9 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("years", type=int, nargs="+")
     p.add_argument("--with-regulations", action="store_true", help="download the rulebooks first (same polite queue)")
     a = p.parse_args(argv)
-    if a.with_regulations:
-        download_regulations()
-    crawl(a.years)
+    from .refresh import _Lock
+    with _Lock() as lock:                        # never two crawls on the FIA site at once
+        if not lock.held:
+            print("Another crawl or knowledge refresh is running; try again when it has finished.")
+            return 1
+        if a.with_regulations:
+            download_regulations()
+        crawl(a.years)
     return 0
 
 

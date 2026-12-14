@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
+from datetime import datetime
 import re
 from typing import Any, Callable
 
@@ -183,8 +184,16 @@ def tyre_tool(analysis: str, year=None, grand_prix=None, drivers=None) -> ToolRe
     return _analysis_result(fn(ref, drivers=_drivers(drivers)), ref, analysis.replace("_", " "))
 
 
-def season_tool(analysis: str, year=None, drivers=None, team=None) -> ToolResult:
+def _season_year(year) -> int:
     year = int(year or SETTINGS.default_year)
+    if catalog.completed(year).empty:
+        raise LookupError(f"Pitwall's timing data covers 2023 onwards, so it has no {year} race data; "
+                          f"its knowledge base (search_f1_knowledge) covers earlier seasons in words.")
+    return year
+
+
+def season_tool(analysis: str, year=None, drivers=None, team=None) -> ToolResult:
+    year = _season_year(year)
     d = _drivers(drivers)
     fn = {"driver_standings": lambda: season.standings(year, False, d or None),
           "constructor_standings": lambda: season.standings(year, True),
@@ -196,10 +205,20 @@ def season_tool(analysis: str, year=None, drivers=None, team=None) -> ToolResult
     return _analysis_result(fn(), None, f"{year} {analysis.replace('_', ' ')}")
 
 
-def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> ToolResult:
+def season_leaderboard_tool(metric: str, year=None, drivers=None, top=None) -> ToolResult:
+    year = _season_year(year)
+    return _analysis_result(season.leaderboard(year, metric, _drivers(drivers) or None, int(top or 10)), None,
+                            f"{year} {metric.replace('_', ' ')}")
+
+
+def incidents_tool(year=None, grand_prix=None, session=None, driver=None, question: str | None = None) -> ToolResult:
     """Race-control messages and stewards' decisions for one session, optionally one driver."""
     ref = _session(year, grand_prix, session)
     ses = load_ref(ref)
+    if not driver and question:                         # "the same thing as Norris" names the driver in the question
+        from ..engine import nlu
+        named = nlu.parse(question, default_year=ref.year).drivers
+        driver = named[0] if len(named) == 1 else None
     rc = ses.race_control
     lines, num = [], None
     if driver:
@@ -226,6 +245,7 @@ def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> Too
     else:
         md.append("\nNo stewards' decision for this session is in the knowledge base yet.")
     # For a driver's penalties, add the rule they broke and how comparable cases were judged.
+    cf_done = False
     if num is not None:
         for d in [x for x in decs if x["kind"] == "decision" and "no further action" not in (x.get("penalties") or [])][:2]:
             rule = (d.get("articles") or [None])[0]
@@ -234,6 +254,22 @@ def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> Too
                 src.append({"title": clause["title"], "url": clause["url"], "kind": "regulation", "snippet": clause["text"][:220]})
                 text += f"\n\nThe rule cited ({rule}) [{len(src)}]: {clause['text'][:900]}"
                 md.append(f"\n**The rule ({rule}):** “{best_sentences(clause['text'], (d.get('infringement') or '') + ' ' + (d.get('fact') or ''), 3, 520)}” [{len(src)}]")
+            secs = next((int(re.match(r"(\d+)s", x).group(1)) for x in d.get("penalties") or [] if re.match(r"\d+s time", x)), None)
+            if secs and ref.is_race and not cf_done:
+                cf = race.without_penalty(ses, driver.upper()[:3], secs)
+                if cf:
+                    cf_done = True
+                    if cf["without"] < cf["actual"]:
+                        what = (f"Without the {secs}-second penalty, {cf['code']} would have been classified **P{cf['without']}** "
+                                f"instead of P{cf['actual']}, ahead of {', '.join(cf['beaten'])}"
+                                + (f" by {cf['margin_behind']:.1f} s" if cf["behind"] in cf["beaten"] and cf["margin_behind"] is not None else "")
+                                + ". That assumes the race ran the same way.")
+                    else:
+                        what = (f"Without the {secs}-second penalty, {cf['code']} would still have been P{cf['actual']}"
+                                + (f": {cf['ahead']} was {cf['margin_ahead']:.1f} s further up the road" if cf["ahead"] else "")
+                                + ", so the penalty cost no positions.")
+                    text += "\n\n" + what
+                    md.append(f"\n**What the penalty cost:** {what}")
             head, cases = precedent(d)
             if head:
                 text += "\n\n" + head + " Recent examples:"
@@ -246,7 +282,8 @@ def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> Too
                 md.append(f"\n**{head.split(':', 1)[0]}:**{head.split(':', 1)[1]}" + (f" {verdict}" if verdict else "") + "\n" + "\n".join(bullets))
     table = B.table(pd.DataFrame({"Lap": [ln.split(":")[0].replace("Lap ", "") for ln in lines[:40]],
                                   "Message": [ln.split(": ", 1)[-1] for ln in lines[:40]]}), "Race control messages") if lines else None
-    return ToolResult(text, [B.text("\n".join(md))] + ([table] if table else []), src, ref)
+    # The write-up (decisions, rule, what the penalty cost, precedent) leads; the raw messages follow.
+    return ToolResult("\n".join(md) + "\n\nFull record:\n" + text, [B.text("\n".join(md))] + ([table] if table else []), src, ref)
 
 
 def _same_event(a: str, b: str) -> bool:
@@ -301,10 +338,39 @@ def best_sentences(text: str, query: str, n: int = 3, limit: int = 600) -> str:
     return out[:limit] + ("…" if len(out) > limit else "")
 
 
+def _opening_passage(c: dict) -> dict | None:
+    """The first passage of the article a passage belongs to (ids end in ':Introduction:0')."""
+    if c.get("id", "").endswith(":0"):
+        return c
+    want = c.get("id", "").rsplit(":", 1)[0] + ":0"
+    return next((x for x in kb.index().chunks if x.get("id") == want), None)
+
+
 def _best_sentence(hits: list[tuple[float, dict]], query: str) -> tuple[int, str]:
     """The single sentence across the top passages that best matches the question (quoted, not rewritten)."""
     q = set(kb.tokens(kb.expand(query)))
     who = bool(re.match(r"\s*(who|what) (is|was|are)\b", query, re.I))
+    idf = kb.index().idf
+    top = max((idf.get(t, 0.0) for t in q), default=1.0) or 1.0
+    weight = {t: max(idf.get(t, top), 0.5) / top for t in q}   # rare, telling words ("engineer") count most
+    # Words naming the subject (an article title: "Max Verstappen") say who; the rest say what is asked
+    # ("race engineer", "2027"): a sentence must answer the what.
+    names = set().union(*(set(kb.tokens(c["title"].split(" – ")[0])) for _, c in hits)) if hits else set()
+    asked = q - names
+    for t in asked:
+        weight[t] *= 3.5 if t.isdigit() else 2.5    # a year in the question ("2027") pins the answer down
+    if not asked:
+        # "Who is Fred Vasseur?": every word names the subject, so the answer is how their article opens.
+        for i, (_, c) in enumerate(hits, 1):
+            subject = c["title"].split(" – ")[0]
+            if q <= set(kb.tokens(subject)):
+                # the article's opening passage, even when only a later section matched
+                opening = next((x for x in kb.index().chunks if x.get("id") == f"wiki:{subject}:Introduction:0"), None) \
+                    or (_opening_passage(c) if c.get("heading") == "Introduction" else None)
+                if opening is None:
+                    continue
+                first = re.split(r"(?<=[.!?])\s+(?=[A-Z(\"“])", opening["text"].strip())[0]
+                return i, first[:400]
     best = (-1.0, 1, "")
     for i, (score, c) in enumerate(hits, 1):
         # A passage *about* the subject (its title names it) beats one that merely mentions it.
@@ -314,8 +380,9 @@ def _best_sentence(hits: list[tuple[float, dict]], query: str) -> tuple[int, str
             if len(sent) < 30 or not sent[0].isupper():
                 continue
             toks = kb.tokens(sent)
-            density = len(q & set(toks)) / (1 + 0.05 * len(toks))
-            val = density + 1.5 * about + (0.8 if who and c.get("heading") == "Introduction" else 0) + 0.01 * score
+            density = sum(weight[t] for t in q & set(toks)) / (1 + 0.05 * len(toks))
+            # being in the subject's own article only matters when the question is about the subject itself
+            val = density + (0.6 * min(about, 2) if not asked else 0) + (0.8 if who and c.get("heading") == "Introduction" else 0) + 0.01 * score
             if val > best[0]:
                 best = (val, i, sent.strip())
     return best[1], best[2][:400]
@@ -442,7 +509,7 @@ def precedent(d: dict, limit: int = 5) -> tuple[str, list[dict]]:
     outcomes = Counter(p for r in same for p in (r.get("penalties") or ["other"]))
     seasons = sorted({r["year"] for r in same})
     head = (f"Precedent: {len(same)} other decisions under {rule}" + (f" for {'/'.join(sorted(words))}" if words else "")
-            + f" in {seasons[0]}-{seasons[-1]}: " + ", ".join(f"{n} × {k}" for k, n in outcomes.most_common(6)) + ".")
+            + (f" in {seasons[0]}: " if seasons[0] == seasons[-1] else f" in {seasons[0]}-{seasons[-1]}: ") + ", ".join(f"{n} × {k}" for k, n in outcomes.most_common(6)) + ".")
     recent = sorted(same, key=lambda r: (r["year"], r.get("document") or 0), reverse=True)[:limit]
     return head, recent
 
@@ -488,23 +555,57 @@ TOPICS = {"people": ["people"], "teams": ["teams"], "business": ["business"], "c
           "seasons_and_races": ["seasons", "races"]}
 
 
+_KNOWN_TITLES: dict[int, set[str]] = {}
+
+
+def _known_titles() -> set[str]:
+    idx = kb.index()
+    if id(idx) not in _KNOWN_TITLES:
+        _KNOWN_TITLES.clear()
+        _KNOWN_TITLES[id(idx)] = {c["title"].split(" – ")[0] for c in idx.chunks if c.get("kind") == "wiki"}
+    return _KNOWN_TITLES[id(idx)]
+
+
+def _covers(hit: dict | None, query: str) -> bool:
+    """Does a saved passage answer the question: from an article about its subject (the article's title shares a
+    word with the question, e.g. "Gianpiero Lambiase"), containing all the question's informative words?"""
+    if hit is None:
+        return False
+    q = set(kb.tokens(query)) - {"formula", "one", "f1", "season", "current", "who", "will"}
+    about = q & set(kb.tokens(hit["title"].split(" – ")[0]))
+    return bool(about) and q <= set(kb.tokens(hit["text"] + " " + hit["title"]))
+
+
 def knowledge_tool(query: str, topic: str | None = None, k: int = 6, question: str = "") -> ToolResult:
-    hits = kb.index().search(query, k=k, kinds=["wiki"], categories=TOPICS.get(topic or "", None))
+    from ..knowledge import live
+    hits = kb.index().search(query, k=8, kinds=["wiki"], categories=TOPICS.get(topic or "", None))
     if not hits and topic:
-        hits = kb.index().search(query, k=k, kinds=["wiki"])
+        hits = kb.index().search(query, k=8, kinds=["wiki"])
+    # People, roles and recent changes often live in articles the saved knowledge base does not hold:
+    # look them up on Wikipedia now unless a saved passage already covers the question.
+    # Facts are looked up from the user's own words first, then the planner's search terms.
+    fact_lines, fact_src = _fact_answer(question, 0) if question else ([], [])
+    if not fact_lines:
+        fact_lines, fact_src = _fact_answer(query, 0)
+    # A fact box can answer one field ("principal") while the question is about someone else entirely, so the
+    # live lookup runs whenever no saved passage about the subject covers the question.
+    if not any(_covers(c, query) for _, c in hits[:3]):
+        fresh = live.lookup(query, question, _known_titles())
+        hits = live.rank(f"{query} {question}", hits, fresh, k)
+    hits = hits[:k]
     if not hits:
         return ToolResult("Nothing found in the knowledge base for that.")
     lines, src = [], []
     for i, (_, c) in enumerate(hits, 1):
         lines.append(f"[{i}] {c['title']}: {c['text'][:1200]}")
-        src.append({"title": f"{c['title']} (Wikipedia, fetched {_fetched(c)})", "url": c["url"], "kind": "article",
-                    "snippet": c["text"][:220]})
-    lead_i, lead = _best_sentence(hits[:4], query)
+        src.append({"title": f"{c['title']} (Wikipedia, {'looked up live' if c.get('live') else 'fetched'} {_fetched(c)})",
+                    "url": c["url"], "kind": "article", "snippet": c["text"][:220]})
+    lead_i, lead = _best_sentence(hits[:4], f"{question} {query}" if question else query)
     md = []
-    # Facts are looked up from the user's own words first, then the planner's search terms.
-    fact_lines, fact_src = _fact_answer(question, len(src)) if question else ([], [])
-    if not fact_lines:
-        fact_lines, fact_src = _fact_answer(query, len(src))
+    if fact_lines:                                   # renumber the facts' citations after the passages
+        fact_lines, fact_src = _fact_answer(question, len(src)) if question else ([], [])
+        if not fact_lines:
+            fact_lines, fact_src = _fact_answer(query, len(src))
     if fact_lines:
         src += fact_src
         md += fact_lines + [""]
@@ -513,6 +614,24 @@ def knowledge_tool(query: str, topic: str | None = None, k: int = 6, question: s
     md += [f"- **{c['title']}**: {best_sentences(c['text'], query, 3, 520)} [{i}]" for i, (_, c) in enumerate(hits[:4], 1)]
     facts_text = ("Current facts (Wikipedia infobox): " + " ".join(re.sub(r"\[\d+\]", "", x) for x in fact_lines) + "\n\n") if fact_lines else ""
     return ToolResult(facts_text + "\n\n".join(lines), [B.text("\n".join(md))], src)
+
+
+def news_tool(query: str, days: int | None = None) -> ToolResult:
+    """Headlines and summaries from F1 outlets that Pitwall has collected (never the articles themselves)."""
+    from .. import news
+    found = news.search(query, k=6, days=int(days) if days else None)
+    if not found:
+        return ToolResult("No collected news matches that.")
+    lines, md, src = [], [], []
+    for i, x in enumerate(found, 1):
+        day = datetime.fromisoformat(x["published"]).strftime("%d %B %Y").lstrip("0")
+        outlets = x["source"] + (f" (also {', '.join(x['also'])})" if x["also"] else "")
+        lines.append(f"[{i}] {day}, {outlets}: {x['title']}. {x.get('summary') or ''}")
+        md.append(f"- **{x['title']}** ({x['source']}, {day}) [{i}]")
+        src.append({"title": f"{x['title']} ({x['source']}, {day})", "url": x["url"], "kind": "news",
+                    "snippet": (x.get("summary") or "")[:220]})
+    note = "News reports collected by Pitwall (headline and summary as published):\n"
+    return ToolResult(note + "\n".join(lines), [B.text("**In the news:**\n" + "\n".join(md))], src)
 
 
 # --------------------------------------------------------------------------- registry
@@ -579,6 +698,16 @@ TOOLS: list[Tool] = [
          "tyre_wear_by_circuit.", {"analysis": {"type": "STRING", "enum": ["driver_standings", "constructor_standings",
          "teammate_head_to_head", "driver_season", "tyre_wear_by_circuit"]}, "year": I, "drivers": DRIVERS, "team": S},
          ["analysis"], season_tool, lambda a: f"Season view: {a.get('analysis', '').replace('_', ' ')}"),
+    Tool("season_leaderboard", "Season-wide rankings computed from every race: lap1_places_gained, places_gained (grid to "
+         "flag), best_drives (biggest single-race climbs), pit_stops (crew and driver stop times, pit lane), overtakes, "
+         "finishes (wins, podiums, points finishes, DNFs, average finish).",
+         {"metric": {"type": "STRING", "enum": list(season.LEADERBOARDS)}, "year": I, "drivers": DRIVERS, "top": I},
+         ["metric"], season_leaderboard_tool, lambda a: f"Ranking the season: {a.get('metric', '').replace('_', ' ')}"),
+    Tool("search_news", "Recent F1 news (headline and summary from BBC Sport, Autosport, Motorsport.com, Formula1.com, "
+         "RaceFans, PlanetF1): announcements, signings, staff and engineer changes, contracts, injuries, rumours, "
+         "anything after the last race or newer than encyclopedia articles.",
+         {"query": S, "days": {"type": "INTEGER", "description": "Only the last N days (optional)"}}, ["query"], news_tool,
+         lambda a: f"Searching the news: '{a.get('query', '')}'"),
     Tool("session_incidents", "Race-control messages (investigations, penalties, notes) and the stewards' decisions of one "
          "session, optionally for one driver. Use for 'what happened to X' and before judging a stewards' decision.",
          {**SESSION_PARAMS, "driver": S}, [], incidents_tool, lambda a: f"Reading race control: {a.get('grand_prix') or 'latest'}"),

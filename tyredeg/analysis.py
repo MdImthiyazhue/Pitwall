@@ -40,8 +40,9 @@ class RaceAnalysis:
         return [d for d in self.classification["driver"] if d in set(self.laps["driver"])]
 
 
-def analyse(year: int, event: str | int, source: str = "auto", sensitivity: bool = True) -> RaceAnalysis:
-    race = load_race(year, event, source=source)
+def analyse(year: int, event: str | int, source: str = "auto", sensitivity: bool = True,
+            refresh_before: float = 0.0) -> RaceAnalysis:
+    race = load_race(year, event, source=source, refresh_before=refresh_before)
     return analyse_race(race, sensitivity=sensitivity)
 
 

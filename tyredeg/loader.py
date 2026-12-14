@@ -16,8 +16,21 @@ log = logging.getLogger(__name__)
 _VERSION = 6  # bump to invalidate processed caches after a schema change
 
 
-def load_race(year: int, event: str | int, source: str = "auto", use_cache: bool = True) -> RaceData:
-    """source: 'auto' (FastF1 live timing if an F1TV login is configured, else OpenF1), 'fastf1' or 'openf1'."""
+def cache_is_newer(year: int, event: str | int, source: str, after: float) -> bool:
+    ev = ff1.resolve_event(year, event)
+    cache = CACHE_DIR / "processed" / f"{year}_{ev['round']:02d}_{source}_v{_VERSION}.pkl"
+    return cache.exists() and cache.stat().st_mtime >= after
+
+
+def load_race(year: int, event: str | int, source: str = "auto", use_cache: bool = True,
+              refresh_before: float = 0.0) -> RaceData:
+    """source: 'auto' (FastF1 live timing if an F1TV login is configured, else OpenF1), 'fastf1' or 'openf1'.
+
+    refresh_before: downloaded data older than this Unix time is fetched again (a race whose classification may
+    have changed since); the processed copy is then rebuilt too.
+    """
+    if refresh_before:
+        use_cache = use_cache and cache_is_newer(year, event, source, refresh_before)
     ev = ff1.resolve_event(year, event)
     cache = CACHE_DIR / "processed" / f"{year}_{ev['round']:02d}_{source}_v{_VERSION}.pkl"
     if use_cache and cache.exists():
@@ -35,7 +48,11 @@ def load_race(year: int, event: str | int, source: str = "auto", use_cache: bool
     elif source == "auto":
         notes.append("No F1TV login configured for FastF1 live timing; used OpenF1 (same F1 timing feed).")
     if frames is None:
-        frames, used = openf1.load(year, ev["date"]), "OpenF1"
+        openf1.refresh.before = refresh_before
+        try:
+            frames, used = openf1.load(year, ev["date"]), "OpenF1"
+        finally:
+            openf1.refresh.before = 0.0
 
     laps = frames["laps"]
     results = pd.DataFrame()

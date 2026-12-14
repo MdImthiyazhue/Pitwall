@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from .. import blocks as B
 from ..charts import MUTED, driver_line, style
 from ..config import ROOT
-from ..data import catalog, store
+from ..data import catalog, freshness, store
 from ..data.session import load, readable_colour
 
 
@@ -19,8 +19,13 @@ def _scoring_sessions(year: int) -> pd.DataFrame:
     return s[s["session_name"].isin(["Race", "Sprint"])].sort_values("date_start") if len(s) else s
 
 
-@functools.lru_cache(maxsize=4)
 def _standings_table(year: int, teams: bool) -> pd.DataFrame:
+    # Cached per data version: rebuilt when a session finishes or an unsettled race may have changed.
+    return _standings_table_cached(year, teams, freshness.season_stamp(year))
+
+
+@functools.lru_cache(maxsize=8)
+def _standings_table_cached(year: int, teams: bool, _stamp: tuple = ()) -> pd.DataFrame:
     rows = []
     for r in _scoring_sessions(year).itertuples():
         ep = "championship_teams" if teams else "championship_drivers"
@@ -85,8 +90,13 @@ def standings(year: int, teams: bool = False, drivers: list[str] | None = None, 
             B.table(tab[["Pos", *[c for c in tab.columns if c != "Pos"]]], "Standings", formats={"Points": "{:g}"}, max_rows=24)]
 
 
-@functools.lru_cache(maxsize=4)
 def _season_results(year: int) -> pd.DataFrame:
+    # Cached per data version: rebuilt when a session finishes or an unsettled race may have changed.
+    return _season_results_cached(year, freshness.season_stamp(year))
+
+
+@functools.lru_cache(maxsize=8)
+def _season_results_cached(year: int, _stamp: tuple = ()) -> pd.DataFrame:
     rows = []
     s = catalog.completed(year)
     for r in s[s["session_name"].isin(["Qualifying", "Race"])].itertuples():
@@ -133,11 +143,15 @@ def teammates(year: int, drivers: list[str] | None = None, team: str | None = No
     if team:
         T = T[T["Team"].str.contains(team, case=False)] if T["Team"].str.contains(team, case=False).any() else T
     lines = []
-    for r in T.itertuples():
-        qa, qb = map(int, r.Quali.split("–"))
-        lead = r._a if qa > qb else r._b
-        lines.append(f"**{r.Team}**: {r.Pair} — qualifying {r.Quali}, races {r.Race}, points {r.Points}"
-                     + (f" ({lead} ahead on Saturdays)." if qa != qb else "."))
+    for _, r in T.iterrows():
+        qa, qb = map(int, r["Quali"].split("–"))
+        lead = r["_a"] if qa > qb else r["_b"]
+        ra, rb = map(int, r["Race"].split("–"))
+        pa, pb = r["Points"].split("–")
+        a_, b_ = r["_a"], r["_b"]
+        lines.append(f"**{r['Team']}** ({a_} vs {b_}): qualifying, {a_} ahead {qa} times and {b_} {qb}; races both finished, "
+                     f"{a_} ahead {ra} times and {b_} {rb}; points {a_} {pa}, {b_} {pb}."
+                     + (f" {lead} had the edge on Saturdays." if qa != qb else ""))
     return [B.text("\n\n".join(lines[:12])), B.table(T.drop(columns=["_a", "_b", "_q"]), f"{year} teammate head-to-heads",
                                                     caption="Race count only includes races both drivers finished.")]
 
@@ -189,3 +203,135 @@ def tyre_season(year: int, **_) -> list[dict]:
 
 
 _ = readable_colour
+
+
+# --------------------------------------------------------------------------- season leaderboards
+def _race_rows(year: int) -> pd.DataFrame:
+    # Cached per data version: rebuilt when a session finishes or an unsettled race may have changed.
+    return _race_rows_cached(year, freshness.season_stamp(year))
+
+
+@functools.lru_cache(maxsize=8)
+def _race_rows_cached(year: int, _stamp: tuple = ()) -> pd.DataFrame:
+    """One row per driver per Grand Prix race: grid, lap-1 and finishing positions, pit stops, overtakes."""
+    from .common import positions_by_lap
+    from .race import classification
+    s = catalog.completed(year)
+    rows = []
+    for r in s[s["session_name"] == "Race"].itertuples():
+        ses = load(int(r.session_key))
+        c = classification(ses)
+        if c.empty:
+            continue
+        p = positions_by_lap(ses)
+        lap1 = p[p["lap"] == 1].set_index("code")["position"] if len(p) else pd.Series(dtype=float)
+        pits = ses.pits
+        made = ses.overtakes["overtaker"].value_counts() if len(ses.overtakes) else pd.Series(dtype=int)
+        for x in c.itertuples():
+            pp = pits[pits["code"] == x.code]
+            rows.append({"round": r.round, "gp": r.gp.replace(" Grand Prix", ""), "code": x.code, "name": x.name, "team": x.team,
+                         "colour": x.colour, "grid": x.grid, "lap1": lap1.get(x.code, np.nan), "finish": x.position,
+                         "status": x.status, "points": x.points, "stops": len(pp),
+                         "stop_s": pp["stop_s"].tolist(), "lane_s": pp["lane_s"].tolist(), "overtakes": int(made.get(x.code, 0))})
+    return pd.DataFrame(rows)
+
+
+LEADERBOARDS = {
+    "lap1_places_gained": "Places gained on lap 1",
+    "places_gained": "Places gained from grid to flag",
+    "best_drives": "Biggest single-race climbs",
+    "pit_stops": "Pit stop times",
+    "overtakes": "On-track overtakes",
+    "finishes": "Wins, podiums, points finishes and non-finishes",
+}
+
+
+def leaderboard(year: int, metric: str, drivers: list[str] | None = None, top: int = 10, **_) -> list[dict]:
+    """Season-wide rankings computed from every race: who gained most on lap 1, the best drives, pit stops..."""
+    R = _race_rows(year)
+    if R.empty:
+        return [B.notice(f"No {year} race data yet.", "warning")]
+    metric = metric if metric in LEADERBOARDS else "places_gained"
+    if drivers:
+        R = R[R["code"].isin(drivers)]
+    colour = R.groupby("code")["colour"].last()
+    races = R["round"].nunique()
+    if metric == "best_drives":
+        f = R[(R["status"] == "Finished") & R["grid"].notna()].assign(gained=lambda d: d["grid"] - d["finish"])
+        f = f.sort_values(["gained", "finish"], ascending=[False, True]).head(top)
+        lines = [f"{i}. **{r.name}** ({r.team}), {r.gp}: P{int(r.grid)} → P{int(r.finish)}, +{int(r.gained)} places"
+                 + (f", {r.points:g} points" if r.points else "") for i, r in enumerate(f.itertuples(), 1)]
+        tab = f[["gp", "code", "team", "grid", "finish", "gained", "points"]].rename(columns={
+            "gp": "Grand Prix", "code": "Driver", "team": "Team", "grid": "Grid", "finish": "Finish", "gained": "Places gained", "points": "Points"})
+        fig = go.Figure(go.Bar(x=[f"{r.code} · {r.gp}" for r in f.itertuples()], y=f["gained"], marker_color=[colour[c] for c in f["code"]],
+                               hovertemplate="%{x}: +%{y} places<extra></extra>"))
+        style(fig, 380, legend=False, y_title="Places gained")
+        return [B.text(f"Biggest climbs from grid to flag in {year} ({races} races, finishers only):\n\n" + "\n".join(lines)),
+                B.chart(fig, f"Biggest single-race climbs, {year}"),
+                B.table(tab, "Best drives by places gained", formats={"Grid": "{:.0f}", "Finish": "{:.0f}", "Points": "{:g}"})]
+    if metric == "pit_stops":
+        st = R.explode("stop_s").dropna(subset=["stop_s"]).astype({"stop_s": float})
+        long = st[st["stop_s"] >= 15]                     # repairs, red flags, penalties served: not crew speed
+        st = st[(st["stop_s"] > 1.5) & (st["stop_s"] < 15)]
+        ln = R.explode("lane_s").dropna(subset=["lane_s"]).astype({"lane_s": float})
+        g = st.groupby("code")["stop_s"].agg(["count", "median", "min", "max"]).join(ln.groupby("code")["lane_s"].median().rename("lane"))
+        g = g[g["count"] >= 3].sort_values("median")
+        team = st.groupby("team")["stop_s"].median().sort_values()
+        slow = st.sort_values("stop_s", ascending=False).head(3)
+        fast = st.sort_values("stop_s").head(3)
+        txt = (f"Pit stops in {year} ({len(st)} timed stops, stationary time):\n\n"
+               f"- Quickest crew on average: **{team.index[0]}** ({team.iat[0]:.2f} s median); slowest: **{team.index[-1]}** ({team.iat[-1]:.2f} s).\n"
+               f"- Quickest stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in fast.itertuples()) + ".\n"
+               f"- Slowest normal stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in slow.itertuples()) + ".\n"
+               + (f"- {len(long)} stops of 15 s or more (repairs, red flags or penalties served) are left out.\n" if len(long) else "")
+               + f"- Slowest median per driver: **{g.index[-1]}** ({g['median'].iat[-1]:.2f} s); quickest: **{g.index[0]}** ({g['median'].iat[0]:.2f} s).\n"
+               f"- Longest median pit-lane time: **{g['lane'].idxmax()}** ({g['lane'].max():.1f} s entry to exit).")
+        fig = go.Figure(go.Bar(x=team.index, y=team.values, marker_color="#7c8cff", hovertemplate="%{x}: %{y:.2f} s<extra></extra>"))
+        style(fig, 340, legend=False, y_title="Median stationary time (s)")
+        tab = g.reset_index().rename(columns={"code": "Driver", "count": "Stops", "median": "Median (s)", "min": "Best (s)", "max": "Slowest (s)", "lane": "Pit lane (s)"})
+        return [B.text(txt), B.chart(fig, f"Pit crews, {year}: median stationary time"),
+                B.table(tab, "Pit stops by driver", formats={c: "{:.2f}" for c in ("Median (s)", "Best (s)", "Slowest (s)")} | {"Pit lane (s)": "{:.1f}"})]
+    if metric == "finishes":
+        f = R.assign(win=R["finish"].eq(1) & R["status"].eq("Finished"), podium=R["finish"].le(3) & R["status"].eq("Finished"),
+                     pts=R["points"].fillna(0).gt(0), dnf=R["status"].ne("Finished"))
+        g = f.groupby("code").agg(team=("team", "last"), races=("round", "nunique"), wins=("win", "sum"), podiums=("podium", "sum"),
+                                  points_finishes=("pts", "sum"), non_finishes=("dnf", "sum"), points=("points", "sum"),
+                                  avg_finish=("finish", lambda s: s[f.loc[s.index, "status"].eq("Finished")].mean()))
+        g = g.sort_values(["points", "wins"], ascending=False)
+        rel = g.sort_values("non_finishes", ascending=False)
+        txt = (f"{year} after {races} races: most wins **{g['wins'].idxmax()}** ({int(g['wins'].max())}), most podiums "
+               f"**{g['podiums'].idxmax()}** ({int(g['podiums'].max())}), best average finish **{g['avg_finish'].idxmin()}** "
+               f"(P{g['avg_finish'].min():.1f}), most non-finishes **{rel.index[0]}** ({int(rel['non_finishes'].iat[0])}).")
+        tab = g.reset_index().rename(columns={"code": "Driver", "team": "Team", "races": "Races", "wins": "Wins", "podiums": "Podiums",
+                                              "points_finishes": "Points finishes", "non_finishes": "DNF/DSQ", "points": "Points", "avg_finish": "Avg finish"})
+        return [B.text(txt), B.table(tab, f"{year} season record", formats={"Points": "{:g}", "Avg finish": "{:.1f}"}, max_rows=24)]
+    col = {"lap1_places_gained": "lap1", "places_gained": "finish", "overtakes": "overtakes"}[metric]
+    if metric == "overtakes":
+        per = R.assign(v=R["overtakes"])
+    else:
+        per = R[R["grid"].notna() & R[col].notna()]
+        if metric == "places_gained":
+            per = per[per["status"] == "Finished"]
+        per = per.assign(v=per["grid"] - per[col])
+    g = per.groupby("code").agg(team=("team", "last"), total=("v", "sum"), avg=("v", "mean"), best=("v", "max"), races=("round", "nunique"))
+    g = g.sort_values("total", ascending=False)
+    best = per.loc[per["v"].idxmax()]
+    label = LEADERBOARDS[metric]
+    unit = "overtakes" if metric == "overtakes" else "places"
+    sg = "" if metric == "overtakes" else "+"
+    lines = [f"{i}. **{c}** ({r.team}): {r.total:{sg}.0f} {unit} over {r.races} races (average {r.avg:{sg}.1f})"
+             for i, (c, r) in enumerate(g.head(top).iterrows(), 1)]
+    txt = (f"{label}, {year} season ({races} races):\n\n" + "\n".join(lines)
+           + f"\n\nBiggest single race: **{best['code']}** at {best['gp']}, {best['v']:{sg}.0f} {unit}"
+           + (f" (P{int(best['grid'])} on the grid, P{int(best[col])} {'after lap 1' if col == 'lap1' else 'at the flag'})."
+              if metric != "overtakes" else ".")
+           + (f" Least: **{g.index[-1]}** ({g['total'].iat[-1]:{sg}.0f})." if len(g) > 3 else "")
+           + (" Counts are position changes between timing loops on track, so they include some moves on lapped cars "
+              "and around pit stops." if metric == "overtakes" else ""))
+    show = g.head(max(top, 12))
+    fig = go.Figure(go.Bar(x=show.index, y=show["total"], marker_color=[colour[c] for c in show.index],
+                           hovertemplate=f"%{{x}}: %{{y:+.0f}} {unit}<extra></extra>"))
+    style(fig, 360, legend=False, y_title=f"{unit.title()} (season total)")
+    tab = g.reset_index().rename(columns={"code": "Driver", "team": "Team", "total": "Season total", "avg": "Per race", "best": "Best race", "races": "Races"})
+    return [B.text(txt), B.chart(fig, f"{label}, {year}"),
+            B.table(tab, label, formats={"Season total": "{:+.0f}", "Per race": "{:+.1f}", "Best race": "{:+.0f}"}, max_rows=24)]

@@ -1,14 +1,15 @@
 """One session's timing data as tidy DataFrames, loaded lazily and kept in a small memory cache."""
 from __future__ import annotations
 
-import functools
 import threading
+import time
+from collections import OrderedDict
 from functools import cached_property
 
 import numpy as np
 import pandas as pd
 
-from . import catalog, store
+from . import catalog, freshness, store
 from .catalog import SessionRef
 
 COMPOUND_COLOURS = {"SOFT": "#E8002D", "MEDIUM": "#FFD12E", "HARD": "#E6E6E6", "INTERMEDIATE": "#43B02A",
@@ -65,10 +66,12 @@ class Session:
 
     def __init__(self, ref: SessionRef):
         self.ref = ref
-        self._ttl = None if ref.finished else 300.0
+        self.loaded_at = time.time()
+        self._ttl, self._final_after = freshness.policy(ref)
 
     def _get(self, endpoint: str, **params) -> pd.DataFrame:
-        return pd.DataFrame(store.get(endpoint, ttl_s=self._ttl, session_key=self.ref.key, **params))
+        return pd.DataFrame(store.get(endpoint, ttl_s=self._ttl, final_after=self._final_after,
+                                      session_key=self.ref.key, **params))
 
     # ------------------------------------------------------------------ who
     @cached_property
@@ -192,6 +195,7 @@ class Session:
         r = r.merge(self.drivers[["driver_number", "code", "name", "team", "colour"]], on="driver_number", how="left")
         r["status"] = np.select([r["dsq"].fillna(False), r["dns"].fillna(False), r["dnf"].fillna(False)],
                                 ["DSQ", "DNS", "DNF"], "Finished")
+        r["position"] = pd.to_numeric(r["position"], errors="coerce")   # some feeds mix in "NC"/"DQ" text
         return r.sort_values("position", na_position="last").reset_index(drop=True)
 
     @cached_property
@@ -250,14 +254,21 @@ class Session:
 _load_lock = threading.Lock()
 
 
-@functools.lru_cache(maxsize=24)
-def _load(session_key: int) -> Session:
-    return Session(catalog.by_key(session_key))
+_sessions: "OrderedDict[int, Session]" = OrderedDict()
 
 
 def load(session_key: int) -> Session:
-    with _load_lock:                       # one Session object per key, so its cached data is shared
-        return _load(int(session_key))
+    """One Session object per key, so its loaded data is shared; replaced while the race is still settling."""
+    key = int(session_key)
+    with _load_lock:
+        ses = _sessions.get(key)
+        if ses is None or not freshness.is_current(ses.loaded_at, ses.ref):
+            ses = Session(catalog.by_key(key))
+            _sessions[key] = ses
+        _sessions.move_to_end(key)
+        while len(_sessions) > 24:
+            _sessions.popitem(last=False)
+        return ses
 
 
 def load_ref(ref: SessionRef) -> Session:

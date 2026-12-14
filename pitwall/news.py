@@ -173,6 +173,7 @@ def stories(force: bool = False) -> list[dict]:
     path = SETTINGS.data_dir / "news.json"
     if raw:
         _first_seen(raw)
+        _archive(raw)
         result = _cluster(raw)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,82 @@ def stories(force: bool = False) -> list[dict]:
     with _lock:
         _cache.update(t=time.time(), items=result)
     return result
+
+
+# --------------------------------------------------------------------------- archive and search
+# Feeds only carry their latest few dozen items, so every headline seen is kept (headline, summary, link, outlet,
+# date; never the article itself) and the agent can search announcements from before this week.
+_archive_lock = threading.Lock()
+
+
+def _archive_path():
+    return SETTINGS.data_dir / "news_archive.jsonl"
+
+
+def _key(url: str) -> str:
+    return url.split("?", 1)[0].rstrip("/")
+
+
+def _archive(items: list[dict]) -> None:
+    keep = ("source", "title", "url", "summary", "published", "dated")
+    with _archive_lock:
+        path = _archive_path()
+        seen = {_key(json.loads(x)["url"]) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()} \
+            if path.exists() else set()
+        new = [{k: it.get(k) for k in keep} for it in items if it.get("url") and _key(it["url"]) not in seen]
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write("".join(json.dumps(n, ensure_ascii=False) + "\n" for n in new))
+            _search_cache.clear()
+
+
+_search_cache: dict = {}
+
+
+def archive() -> list[dict]:
+    path = _archive_path()
+    if not path.exists():
+        stories()                                    # first use: fill it from the live feeds
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
+
+
+def search(query: str, k: int = 6, days: int | None = None) -> list[dict]:
+    """Archived headlines that match the query, best first, recent ones favoured; the same story from several
+    outlets is returned once with the other outlets listed."""
+    from .knowledge.index import Index, tokens
+    stories()                                        # pick up anything published in the last few minutes
+    items = archive()
+    if days:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        items = [x for x in items if datetime.fromisoformat(x["published"]) >= cutoff]
+    if not items:
+        return []
+    key = (len(items), days)
+    if key not in _search_cache:
+        _search_cache.clear()
+        _search_cache[key] = Index([{"kind": "news", "title": x["title"], "text": x.get("summary") or "", **x} for x in items])
+    idx = _search_cache[key]
+    now = datetime.now(timezone.utc)
+    q = set(tokens(query))
+    scored = []
+    for s, c in idx.search(query, k=40):
+        age_d = (now - datetime.fromisoformat(c["published"])).days
+        cover = len(q & set(tokens(c["title"] + " " + c.get("text", "")))) / max(len(q), 1)
+        scored.append((s * (0.4 + cover) * (1.25 if age_d <= 30 else 1.0), c))
+    scored.sort(key=lambda x: -x[0])
+    out: list[dict] = []
+    for _, c in scored:
+        w = _words(c["title"])
+        same = next((o for o in out if len(w & o["_w"]) >= 3 and o["source"] != c["source"]
+                     and abs((datetime.fromisoformat(o["published"]) - datetime.fromisoformat(c["published"])).total_seconds()) < 48 * 3600), None)
+        if same:
+            same["also"].append(c["source"])
+            continue
+        out.append({**{k: c[k] for k in ("source", "title", "url", "summary", "published")}, "also": [], "_w": w})
+        if len(out) >= k:
+            break
+    return [{k: v for k, v in o.items() if k != "_w"} for o in out]
 
 
 def feed(days: int = 7) -> dict:

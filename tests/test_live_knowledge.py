@@ -1,0 +1,58 @@
+"""Questions the saved knowledge base cannot answer: live Wikipedia lookup and the news archive (no network)."""
+import json
+
+from pitwall import news
+from pitwall.agent import tools
+from pitwall.knowledge import live, wiki
+
+LAMBIASE = {"title": "Gianpiero Lambiase", "url": "https://en.wikipedia.org/wiki/Gianpiero_Lambiase", "fetched": "15 Dec 2026",
+            "text": "Gianpiero Lambiase is a British and Italian engineer and motorsport executive. He has worked at Red Bull "
+                    "since 2015 and was race engineer to Max Verstappen.\n\n== Career ==\nHe remained as Verstappen's race "
+                    "engineer until the end of 2026. In the interim, Tom Hart substituted for Lambiase for the United States, "
+                    "São Paulo, and Las Vegas Grands Prix before becoming Verstappen's engineer full-time from 2027. Lambiase "
+                    "will join McLaren as chief racing officer after a period of gardening leave."}
+
+
+def test_live_lookup_finds_people_outside_the_saved_articles(monkeypatch, tmp_path):
+    monkeypatch.setattr(wiki, "search", lambda q, limit=5, max_age_s=86400: [
+        {"title": "Gianpiero Lambiase", "snippet": "race engineer for Red Bull Racing in Formula One"},
+        {"title": "Hart (surname)", "snippet": "a list of people with the surname"}])       # not F1: ignored
+    monkeypatch.setattr(wiki, "article_fresh", lambda t, max_age_s=86400: LAMBIASE if t == "Gianpiero Lambiase" else None)
+    monkeypatch.setattr(live, "_discovered_path", lambda: tmp_path / "discovered.json")
+    fresh = live.lookup("Max Verstappen race engineer 2027", "Who will be Max's race engineer in 2027?", set())
+    assert fresh and all(c["title"].startswith("Gianpiero Lambiase") for c in fresh)
+    assert "Gianpiero Lambiase" in json.loads((tmp_path / "discovered.json").read_text(encoding="utf-8"))
+    unrelated = [(5.0, {"kind": "wiki", "title": "Max Verstappen – Sportscar racing", "url": "", "text":
+                        "Max Verstappen announced he would race at the 2027 24 Hours of Daytona in a Mercedes GT3."})]
+    ranked = live.rank("Max Verstappen race engineer 2027", unrelated, fresh, 3)
+    assert "Tom Hart" in ranked[0][1]["text"]                                  # the answer outranks the Daytona passage
+    i, lead = tools._best_sentence(ranked, "Who will be the race engineer for Max Verstappen in 2027?")
+    assert "Tom Hart" in lead
+
+
+def test_saved_passage_counts_only_when_it_is_about_the_subject():
+    race_report = {"title": "2026 Abu Dhabi Grand Prix – Post-race", "text": "It was the final race with Gianpiero Lambiase at Red Bull."}
+    own_article = {"title": "Gianpiero Lambiase – Career", "text": "Gianpiero Lambiase joined Red Bull in 2015."}
+    assert not tools._covers(race_report, "Gianpiero Lambiase Red Bull")
+    assert tools._covers(own_article, "Gianpiero Lambiase Red Bull")
+
+
+def test_news_archive_keeps_headlines_and_finds_announcements(monkeypatch, tmp_path):
+    monkeypatch.setattr(news, "_archive_path", lambda: tmp_path / "news_archive.jsonl")
+    monkeypatch.setattr(news, "stories", lambda force=False: [])
+    item = lambda src, title, day: {"source": src, "title": title, "url": f"https://{src}.example/{day}?utm=x",
+                                    "summary": title + ". More details in the article.", "published": f"2026-10-{day}T10:00:00+00:00", "dated": True}
+    news._archive([item("Autosport", "Red Bull names Tom Hart as Verstappen's new race engineer", "14"),
+                   item("PlanetF1", "Red Bull names Tom Hart as Max Verstappen's new race engineer", "14"),
+                   item("BBC", "Ferrari unveil new livery for 2027", "15")])
+    news._archive([item("Autosport", "Red Bull names Tom Hart as Verstappen's new race engineer", "14")])   # seen: not added twice
+    assert len(news.archive()) == 3
+    found = news.search("Verstappen race engineer", k=3)
+    assert found[0]["title"].startswith("Red Bull names Tom Hart") and found[0]["also"]                # merged across outlets
+    assert all("Ferrari" not in f["title"] for f in found[:1])
+
+
+def test_where_is_he_going_is_not_a_question_about_a_teams_base():
+    from pitwall.knowledge import facts
+    found = facts.lookup("Who is replacing Lambiase at Red Bull and where is he going?")
+    assert not found or "base" not in dict(found[1])

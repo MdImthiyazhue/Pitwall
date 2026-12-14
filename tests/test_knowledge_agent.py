@@ -228,3 +228,12 @@ def test_telemetry_request_always_gets_its_chart():
     planned = [{"name": "telemetry_comparison", "args": {"drivers": ["NOR", "RUS"]}}]
     assert agent._ensure_chart(q, planned) == planned                      # already planned: left alone
     assert agent._ensure_chart("Who won in Abu Dhabi?", []) == []
+
+
+def test_verify_ignores_format_scaffolding_and_the_users_own_numbers():
+    ev = "RUS P4, NOR P5, 4.3 s ahead"
+    thread = "1/4 Russell beat Norris to P4.\n2/4 The gap was 4.3 s.\n3/4 Norris was 9.9 s faster."
+    text, kept, dropped = agent.verify(thread, ev, "Make a 4 tweet thread")
+    assert "1/4" in text and "2/4" in text and "9.9" not in text and dropped == 1
+    script = "**0:00-0:10** Russell took P4.\n**0:10-0:20** He was 4.3 s ahead."
+    assert agent.verify(script, ev, "30-second script")[2] == 0

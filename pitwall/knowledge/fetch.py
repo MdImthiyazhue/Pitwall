@@ -37,13 +37,26 @@ def cache_path(url: str, suffix: str = "") -> Path:
     return raw_dir() / host / f"{h}{ext}"
 
 
-def get(url: str, *, suffix: str = "", params: dict | None = None, refresh: bool = False, timeout: int = 60) -> bytes:
+def get(url: str, *, suffix: str = "", params: dict | None = None, refresh: bool = False, timeout: int = 60,
+        max_age_s: float | None = None, attempts: int = 4) -> bytes:
+    """Download (politely) or return the cached copy. max_age_s: re-download a copy older than this, falling back
+    to it if the site cannot be reached. attempts: 1 for a lookup a user is waiting on."""
     key = url + ("?" + "&".join(f"{k}={v}" for k, v in sorted(params.items())) if params else "")
     path = cache_path(key, suffix)
-    if path.exists() and not refresh:
+    stale_ok = path.exists()
+    if path.exists() and not refresh and (max_age_s is None or time.time() - path.stat().st_mtime < max_age_s):
         return path.read_bytes()
+    try:
+        return _download(url, params, path, timeout, attempts)
+    except Exception:
+        if stale_ok and max_age_s is not None:
+            return path.read_bytes()
+        raise
+
+
+def _download(url: str, params: dict | None, path, timeout: int, attempts: int) -> bytes:
     host = urlparse(url).netloc
-    for attempt in range(4):
+    for attempt in range(attempts):
         with _lock:
             wait = CRAWL_DELAY.get(host, 1.0) - (time.monotonic() - _last.get(host, 0.0))
             if wait > 0:
@@ -53,10 +66,12 @@ def get(url: str, *, suffix: str = "", params: dict | None = None, refresh: bool
             r = requests.get(url, params=params, timeout=timeout, headers={"User-Agent": USER_AGENT})
         except requests.RequestException as exc:
             log.warning("fetch %s failed: %s", url, exc)
-            time.sleep(5 * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(5 * (attempt + 1))
             continue
         if r.status_code in (429, 503):
-            time.sleep(30 * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(30 * (attempt + 1))
             continue
         if r.status_code == 404:
             raise FileNotFoundError(url)

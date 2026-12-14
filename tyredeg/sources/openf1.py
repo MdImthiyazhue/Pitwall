@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -22,12 +23,15 @@ log = logging.getLogger(__name__)
 BASE = "https://api.openf1.org/v1/"
 _MIN_INTERVAL_S = 0.4        # free tier: a few requests per second
 _last_call = [0.0]
+# Cached responses written before this time are fetched again (per thread: set by loader.load_race while a race's
+# data may still change after the flag).
+refresh = threading.local()
 
 
 def _get(endpoint: str, cache_dir: Path, **params) -> list[dict]:
     key = endpoint + "_" + "_".join(f"{k}-{v}" for k, v in sorted(params.items()))
     path = cache_dir / f"{key}.json"
-    if path.exists():
+    if path.exists() and path.stat().st_mtime >= getattr(refresh, "before", 0.0):
         return json.loads(path.read_text(encoding="utf-8"))
     for attempt in range(6):
         wait = _MIN_INTERVAL_S - (time.monotonic() - _last_call[0])

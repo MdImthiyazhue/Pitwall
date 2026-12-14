@@ -16,7 +16,7 @@ from .index import kb_dir
 FIELD_WORDS: dict[str, list[str]] = {
     "principal": ["team principal", "principal", "team boss", "boss", "in charge", "runs the team", "who leads", "head of the team"],
     "owner": ["owner", "owners", "ownership", "owns", "owned", "parent company", "parent"],
-    "base": ["base", "based", "headquarters", "where is"],
+    "base": ["base", "based", "headquarters", "headquartered", "factory"],   # not bare "where": "where is he going"
     "founder": ["founder", "founded by", "who founded", "who started", "created by"],
     "founded": ["when was it founded", "established", "founded in", "year founded"],
     "key people": ["ceo", "chairman", "chief executive", "president", "key people"],

@@ -32,7 +32,11 @@ SYNONYMS = {
     "engine": ["power unit"], "engines": ["power unit elements"], "power units": ["power unit elements", "pu elements", "component limitations"],
     "pu": ["power unit"], "tyres": ["tyre", "tires"], "tires": ["tyre"], "appeal": ["appeal", "right of review"],
     "review": ["right of review", "petition"], "salary": ["remuneration", "salary"], "owner": ["owned", "ownership", "acquired"],
-    "boss": ["team principal"], "principal": ["team principal"], "rules": ["regulations"], "illegal": ["breach", "infringement"],
+    "boss": ["team principal"], "principal": ["team principal"],
+    "replace": ["substituted", "succeeded", "successor", "becoming", "take over"], "replacing": ["substituted", "succeeded", "successor", "becoming", "take over"],
+    "replaced": ["substituted", "succeeded", "successor"], "replacement": ["substituted", "successor", "succeeded", "becoming"],
+    "successor": ["succeeded", "replacement", "becoming"], "engineer": ["race engineer"],
+    "signed": ["signed", "contract", "joined"], "joining": ["join", "joined", "signed"], "leaving": ["leave", "left", "depart"], "rules": ["regulations"], "illegal": ["breach", "infringement"],
     "parc ferme": ["parc fermé", "parc ferme"], "jump start": ["false start"], "speeding": ["pit lane speeding", "speed limit"],
     "points on licence": ["penalty points"], "race ban": ["suspension", "penalty points"], "dsq": ["disqualification", "disqualified"],
 }

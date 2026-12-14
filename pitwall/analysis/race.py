@@ -394,3 +394,36 @@ def lap_chart(ses: Session, drivers: list[str] | None = None, metric: str = "lap
         fig.update_yaxes(autorange="reversed", dtick=1)
     return [B.text(summary), B.chart(fig, title, None if include_pit_laps or metric in ("position", "gap_to_leader", "gap_between")
                                      else "Pit in- and out-laps left out.")]
+
+
+def without_penalty(ses: Session, code: str, seconds: float) -> dict | None:
+    """Where a driver would have been classified without a time penalty added to their race time.
+
+    Only cars on the same lap can be reordered; the counterfactual keeps everything else as it happened
+    (the driver might have driven differently without the penalty hanging over them).
+    """
+    c = classification(ses)
+    if c.empty or code not in set(c["code"]):
+        return None
+    c = c[c["status"] == "Finished"].copy()
+    c["gap"] = pd.to_numeric(c["gap_to_leader"], errors="coerce")
+    me = c[c["code"] == code]
+    if me.empty or pd.isna(me["gap"].iat[0]):
+        return None
+    laps = me["number_of_laps"].iat[0]
+    same = c[(c["number_of_laps"] == laps) & c["gap"].notna()].copy()
+    same.loc[same["code"] == code, "gap"] -= seconds
+    if code == c.loc[c["position"] == 1, "code"].iat[0]:
+        return None
+    same = same.sort_values("gap")
+    new_pos = int(same.index.get_loc(same.index[same["code"] == code][0])) + int(c[c["number_of_laps"] > laps].shape[0]) + 1
+    old_pos = int(me["position"].iat[0])
+    i = list(same["code"]).index(code)
+    ahead = same.iloc[i - 1] if i > 0 else None
+    behind = same.iloc[i + 1] if i + 1 < len(same) else None
+    return {"code": code, "seconds": seconds, "actual": old_pos, "without": new_pos,
+            "beaten": [x for x in same["code"].iloc[i + 1:] if int(c.loc[c["code"] == x, "position"].iat[0]) < old_pos],
+            "margin_behind": float(behind["gap"] - same["gap"].iat[i]) if behind is not None else None,
+            "behind": behind["code"] if behind is not None else None,
+            "margin_ahead": float(same["gap"].iat[i] - ahead["gap"]) if ahead is not None else None,
+            "ahead": ahead["code"] if ahead is not None else None}

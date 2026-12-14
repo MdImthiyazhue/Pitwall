@@ -1,9 +1,9 @@
 """OpenF1 client with an on-disk cache.
 
 OpenF1 republishes the official F1 timing feed (laps, sectors, stints, pit lane, race control,
-weather, car telemetry, car positions) without a login. Responses for finished sessions never
-change, so they are cached forever; season-level lists (which sessions exist) are cached for a
-few hours so new races appear on their own.
+weather, car telemetry, car positions) without a login. Session data is re-checked until the race has
+settled (see freshness.py) and kept for good after one final fetch; season-level lists (which sessions
+exist) are cached for a few hours so new races appear on their own.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ BASE = "https://api.openf1.org/v1/"
 _PER_SECOND, _PER_MINUTE = 3, 28
 _lock = threading.Lock()
 _calls: deque[float] = deque()
+_EMPTY_S = 30 * 60          # matches freshness.EMPTY_S (kept here to avoid an import cycle)
 
 
 class DataUnavailable(RuntimeError):
@@ -40,11 +41,25 @@ def _cache_path(endpoint: str, params: dict) -> Path:
     return SETTINGS.data_dir / "openf1" / folder / f"{endpoint}_{safe}.json"
 
 
-def get(endpoint: str, ttl_s: float | None = None, cache_empty: bool = True, **params) -> list[dict]:
-    """GET an OpenF1 endpoint. ttl_s=None caches forever."""
+def get(endpoint: str, ttl_s: float | None = None, cache_empty: bool = True, final_after: float | None = None,
+        **params) -> list[dict]:
+    """GET an OpenF1 endpoint.
+
+    ttl_s: re-fetch a cached copy older than this (None: no age limit).
+    final_after: a copy written after this time is final and kept for good; an older one is fetched once more.
+    An empty answer is never final unless it was written after final_after: data that is not published yet
+    must not be cached as "nothing".
+    """
     path = _cache_path(endpoint, params)
-    if path.exists() and (ttl_s is None or time.time() - path.stat().st_mtime < ttl_s):
-        return json.loads(path.read_text(encoding="utf-8"))
+    if path.exists():
+        mtime = path.stat().st_mtime
+        age = time.time() - mtime
+        final = final_after is not None and mtime >= final_after
+        fresh = final or ((ttl_s is None or age < ttl_s) and (final_after is None or time.time() < final_after))
+        if fresh:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data or final or age < _EMPTY_S:
+                return data
     data = _fetch(endpoint, params)
     if data is None:                       # network failure: fall back to a stale copy if any
         if path.exists():

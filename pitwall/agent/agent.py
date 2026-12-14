@@ -37,15 +37,25 @@ Read the question and call the Pitwall tools that answer it. Call ALL the tools 
 - driver vs driver, "how did X beat Y" -> driver_comparison
 - team vs team or how a team did -> team_comparison
 - why a driver lost time, strategy right or wrong -> tyre_strategy_analysis(strategy_cost) and driver_comparison
-- penalties, incidents, stewards, was it fair -> session_incidents with the driver (adds rule and precedent)
+- penalties, incidents, stewards, was it fair, "what if X hadn't been penalised", "has anyone been penalised for the
+  same" -> session_incidents with the driver (adds the rule, precedent and what the penalty cost in positions)
 - how offences are judged in general -> search_stewards_decisions
 - rules -> search_regulations; people, teams, business, ownership, history -> search_f1_knowledge
+- who holds a role (race engineer, team principal, seat), signings, transfers, announcements, "next season", "latest"
+  -> search_f1_knowledge AND search_news (news is newer than the encyclopedia)
 - telemetry, braking, where faster -> telemetry_comparison; tyre wear -> tyre_strategy_analysis(degradation)
 - telemetry of an incident / "the lap where X got the penalty" -> incident_telemetry (it finds the lap, turn and other car)
 - charts: build exactly what the user describes. Telemetry: pass the drivers, laps, channels (e.g. only speed and
   brake), highlight_turns and zoom they ask for. Per-lap charts (lap times, sectors, gaps, positions over chosen laps)
   -> lap_chart with metric, drivers, lap_from, lap_to.
-- championship, seasons -> season_analysis
+- championship, standings, teammates, one driver's season -> season_analysis
+- season-wide rankings and "who did X most / best / worst all season" (lap-1 gains, places gained, best or most
+  underrated drives, pit stops / pit lane, overtakes, wins / podiums / DNFs) -> season_leaderboard
+- "corner by corner", "where did X lose time" on a lap -> telemetry_comparison
+- creative formats (posts, threads, scripts, carousels, debriefs) need the same facts: plan the analyses that
+  produce them (e.g. driver_session + session_results for a race story, driver_comparison for a rivalry)
+- hypotheticals across eras or about the future cannot be computed: call the tools that give the real facts behind
+  them (e.g. both drivers' seasons) so the answer can compare what is known
 If the message is small talk or not about F1, call no tools.
 
 Season calendar: {calendar}
@@ -54,13 +64,18 @@ Conversation context: {context}"""
 WRITE = """You are Pitwall's writer. Write the answer to the user's question for an F1 fan, clearly and naturally, like a
 knowledgeable journalist. Use ONLY the facts and numbers in "Pitwall's results" below: they are the only source
 of truth. Never add facts, numbers, names or dates that are not in the results. If the results do not answer the
-question, say so plainly.
+question, say briefly what Pitwall cannot work out and then give the closest thing it did find.
 
 Style:
 - Start with the direct answer in one or two sentences.
 - Then explain the main reasons in short paragraphs or 3-5 bullets. Plain English: explain jargon briefly.
 - Prefer the few numbers that matter (positions, gaps, penalties, laps); do not list every statistic.
-- No mention of tools, models, "the results", "the data" or citations. About {words} words.
+- Never write "the provided results", "the data provided" or mention tools, models or citations. About {words} words.
+- If the user asks for a format (a tweet or thread, a script with timings, a carousel, captions, a debrief, a list of
+  stats, a headline), write in that format and length instead of the default, still with only Pitwall's facts.
+  Use drivers' names rather than three-letter codes in prose. Never mention item ids (b4) in the answer text.
+- News items are reports: attribute them ("Autosport reported on 7 December that..."). If news and encyclopedia
+  passages differ, say which is newer.
 - For stewards' decisions give what happened, the rule, the stewards' reasoning, and how similar cases were
   judged; if asked whether it was fair, compare with those cases.
 - The charts and tables listed under "Items" are drawn by Pitwall and shown right under your answer. When the user
@@ -132,9 +147,18 @@ def _as_float(tok: str) -> float | None:
         return None
 
 
-def verify(answer: str, evidence: str) -> tuple[str, int, int]:
-    """Drop sentences that contain a number Pitwall did not produce. Returns (text, kept, dropped)."""
-    ev_tokens = set(_numbers(evidence))
+# Format scaffolding is not a claim: thread counters (2/4), tweet/slide labels, script timestamps (0:10-0:20),
+# list numbering at the start of a line.
+_SCAFFOLD = re.compile(r"\b\d{1,2}\s*/\s*\d{1,2}\b(?!\s*(?:laps?|races?|s\b))|\b(?:tweet|slide|part|stat|scene|card|post)\s*#?\d+\b"
+                       r"|\b0?\d:\d{2}\s*[-–]\s*0?\d:\d{2}\b|\b0:\d{2}\b|^\s*(?:[-*]\s*)?\(?\d{1,2}[.)]\s", re.I | re.M)
+
+
+def verify(answer: str, evidence: str, question: str = "") -> tuple[str, int, int]:
+    """Drop sentences that contain a number Pitwall did not produce. Returns (text, kept, dropped).
+
+    Numbers the user wrote themselves ("5 stats", "4 tweets") and format scaffolding are not checked.
+    """
+    ev_tokens = set(_numbers(evidence)) | set(_numbers(question))
     ev_vals = [v for v in (_as_float(t) for t in ev_tokens) if v is not None]
 
     def known(tok: str) -> bool:
@@ -151,7 +175,7 @@ def verify(answer: str, evidence: str) -> tuple[str, int, int]:
         sents = re.split(r"(?<=[.!?])\s+(?=[A-Z*\"“(])", line)
         good = []
         for s in sents:
-            if all(known(t) for t in _numbers(s)):
+            if all(known(t) for t in _numbers(_SCAFFOLD.sub(" ", s))):
                 good.append(s)
                 kept += 1 if s.strip() else 0
             else:
@@ -238,7 +262,7 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
                 items[bid] = {**b, "origin": labels[n]}
                 ids.append(f"{bid} = {_describe(b)}")
             summaries.append(f"### {labels[n]}" + (f" ({res.session.label})" if res.session is not None else "")
-                             + "\n" + re.sub(r"\[\d+\]", "", res.summary)[:3500] + ("\nItems: " + "; ".join(ids) if ids else ""))
+                             + "\n" + re.sub(r"\[\d+\]", "", res.summary)[:5000] + ("\nItems: " + "; ".join(ids) if ids else ""))
             if res.session is not None:
                 last_ref, last_args = res.session, call.get("args") or {}
             yield {"event": "tool", "id": str(n), "label": labels[n], "state": state}
@@ -270,7 +294,7 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
     # 4. verify
     body, chart_ids, follow = _split_tail(final)
     if summaries:
-        text, kept, dropped = verify(body, _evidence(items, summaries))
+        text, kept, dropped = verify(body, _evidence(items, summaries), message)
         if kept == 0 or dropped >= kept:
             log.info("written answer failed verification (%s kept, %s dropped); using Pitwall's text", kept, dropped)
             text = "\n\n".join(b["markdown"] for b in items.values() if b["type"] == "text") or text
@@ -322,7 +346,8 @@ def _run_tool(call: dict, question: str = "") -> tuple[tools.ToolResult, str]:
         return tools.call(call.get("name", ""), call.get("args") or {}, question), "done"
     except Exception as exc:  # noqa: BLE001
         log.info("tool %s failed: %s", call.get("name"), exc)
-        return tools.ToolResult(f"Error: {exc}"), "error"
+        why = str(exc) if isinstance(exc, LookupError) else "this analysis could not be computed for that request"
+        return tools.ToolResult(f"Not available: {why}"), "error"
 
 
 def _query(ref, args: dict, prev: dict | None) -> dict | None:

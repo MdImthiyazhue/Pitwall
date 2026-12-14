@@ -28,7 +28,7 @@ from . import __version__, report
 from . import blocks as B
 from .analysis import quali, race, season, telemetry, tyres
 from .config import SETTINGS
-from .data import catalog
+from .data import catalog, freshness
 from .data.session import load
 from .data.store import DataUnavailable
 from .agent import agent, llm
@@ -54,6 +54,8 @@ def warm_up() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     warm_up()
+    from .knowledge import refresh
+    refresh.start_background()
     yield
 
 
@@ -218,7 +220,7 @@ def _csv(v: str | None) -> tuple:
 
 
 @functools.lru_cache(maxsize=256)
-def _view(key: int, view: str, drivers: tuple, laps: tuple) -> str:
+def _view(key: int, view: str, drivers: tuple, laps: tuple, _version: float = 0.0) -> str:
     ses = load(key)
     blocks = SESSION_VIEWS[view](ses, list(drivers) or None, [int(x) for x in laps] or None)
     return json.dumps({"blocks": blocks})
@@ -230,7 +232,8 @@ def session_view(key: int, view: str, drivers: str | None = None, laps: str | No
         raise HTTPException(404, f"Unknown view '{view}'")
     lap_t = tuple(x for x in _csv(laps) if x.isdigit())
     try:
-        return Response(_view(key, view, _csv(drivers), lap_t), media_type="application/json")
+        # versioned by when the session's data was loaded: a race still settling is re-read every few minutes
+        return Response(_view(key, view, _csv(drivers), lap_t, load(key).loaded_at), media_type="application/json")
     except (LookupError, DataUnavailable) as exc:
         return {"blocks": [B.notice(str(exc), "warning")]}
     except Exception as exc:  # noqa: BLE001
@@ -248,7 +251,7 @@ SEASON_VIEWS = {
 
 
 @functools.lru_cache(maxsize=64)
-def _season_view(year: int, view: str, drivers: tuple) -> str:
+def _season_view(year: int, view: str, drivers: tuple, _version: tuple = ()) -> str:
     return json.dumps({"blocks": SEASON_VIEWS[view](year, list(drivers) or None)})
 
 
@@ -257,7 +260,7 @@ def season_view(year: int, view: str, drivers: str | None = None):
     if view not in SEASON_VIEWS:
         raise HTTPException(404, f"Unknown view '{view}'")
     try:
-        return Response(_season_view(year, view, _csv(drivers)), media_type="application/json")
+        return Response(_season_view(year, view, _csv(drivers), freshness.season_stamp(year)), media_type="application/json")
     except (LookupError, DataUnavailable) as exc:
         return {"blocks": [B.notice(str(exc), "warning")]}
 

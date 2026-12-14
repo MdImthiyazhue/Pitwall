@@ -114,17 +114,20 @@ def compare(ses: Session, drivers: list[str], laps: list[int] | None = None, cha
     if missing:
         lines.append(f"Turn {', '.join(map(str, missing))} can't be marked: "
                      + ("no corner map is published for this circuit." if not turns else "this circuit has no such corner."))
+    sections = corner_sections(ga["distance"].to_numpy(), delta, turns)
+    if len(sections):
+        best_a = sections[sections["gain"] > 0.005].nlargest(3, "gain")
+        best_b = sections[sections["gain"] < -0.005].nsmallest(3, "gain")
+        part = []
+        if len(best_a):
+            part.append(f"{a} gained most at " + ", ".join(f"{r.section} ({r.gain:.3f} s)" for r in best_a.itertuples()))
+        if len(best_b):
+            part.append(f"{b} gained most at " + ", ".join(f"{r.section} ({-r.gain:.3f} s)" for r in best_b.itertuples()))
+        if part:
+            lines.append("**Corner by corner:** " + "; ".join(part) + ".")
     if not hl:
         faster = a if lt_a <= lt_b else b
-        k = 40
-        roll = np.convolve(np.diff(delta), np.ones(k), "valid")
-        roll[:k] = 0                                       # ignore the line-crossing sync at the start and end
-        roll[-k:] = 0
-        i = int(np.argmax(np.abs(roll)))
-        near = min(turns.items(), key=lambda kv: abs(kv[1] - ga["distance"].iat[i]))[0] if turns else None
-        lines.append(f"**{faster}** was quicker over the lap by {abs(lt_a - lt_b):.3f} s. The biggest swing came "
-                     f"{'around Turn ' + str(near) if near else 'at ' + format(ga['distance'].iat[i], '.0f') + ' m'}, where "
-                     f"**{a if roll[i] > 0 else b}** gained {abs(roll[i]):.3f} s.")
+        lines.insert(1, f"**{faster}** was quicker over the lap by {abs(lt_a - lt_b):.3f} s.")
     vmax_a, vmax_b = ta["speed"].max(), tb["speed"].max()
     lines.append(f"Top speed: {a} {vmax_a:.0f} km/h, {b} {vmax_b:.0f} km/h.")
     blocks = [B.text(" ".join(lines[:1]) + ("\n\n" + "\n\n".join(lines[1:]) if len(lines) > 1 else "")),
@@ -142,10 +145,28 @@ def compare(ses: Session, drivers: list[str], laps: list[int] | None = None, cha
         blocks.append(B.table(pd.DataFrame(turn_rows), "Corner by corner",
                               formats={"Entry km/h": "{:.0f}", "Braking at (m)": "{:.0f}", "Min km/h": "{:.0f}",
                                        "Full throttle at (m)": "{:.0f}", "Exit km/h": "{:.0f}"}))
+    if len(sections):
+        tab = sections.assign(who=np.where(sections["gain"] >= 0, a, b), amount=sections["gain"].abs())
+        blocks.append(B.table(tab[["section", "from_m", "to_m", "who", "amount"]].rename(columns={
+            "section": "Section", "from_m": "From (m)", "to_m": "To (m)", "who": "Quicker", "amount": "Time gained (s)"}),
+            f"Time gained corner by corner: {a} vs {b}", formats={"From (m)": "{:.0f}", "To (m)": "{:.0f}", "Time gained (s)": "{:.3f}"}))
     blocks.append(B.kpis([(f"{a} lap {la}", B.fmt_lap(lt_a)), (f"{b} lap {lb}", B.fmt_lap(lt_b)),
                           ("Difference", f"{abs(lt_a - lt_b):.3f}s", f"{a if lt_a <= lt_b else b} faster"),
                           ("Top speed", f"{vmax_a:.0f} / {vmax_b:.0f}", f"{a} / {b} km/h")]))
     return blocks
+
+
+def corner_sections(dist: np.ndarray, delta: np.ndarray, turns: dict[int, float]) -> pd.DataFrame:
+    """Split the lap into one section per corner (complex), from the midpoint before it to the midpoint after it,
+    and give the time the first driver gained in each (delta = gap of driver 2 behind driver 1)."""
+    if not turns:
+        return pd.DataFrame(columns=["section", "from_m", "to_m", "gain"])
+    groups = circuit.complexes(turns, list(turns))
+    centres = [(turns[g[0]] + turns[g[-1]]) / 2 for g in groups]
+    edges = [float(dist[0])] + [(centres[i] + centres[i + 1]) / 2 for i in range(len(centres) - 1)] + [float(dist[-1])]
+    d_at = np.interp(edges, dist, delta)
+    return pd.DataFrame({"section": [circuit.name(g) for g in groups], "from_m": edges[:-1], "to_m": edges[1:],
+                         "gain": np.diff(d_at)})
 
 
 def _trace_figure(ga, series, chans, delta, a, b, turns, hl, height: int | None = None) -> go.Figure:

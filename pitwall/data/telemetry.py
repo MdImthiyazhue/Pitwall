@@ -25,16 +25,23 @@ def lap_window(session: Session, driver_number: int, lap: int) -> tuple[pd.Times
     return row["lap_start"].iat[0], float(row["lap_time_s"].iat[0])
 
 
+def _policy(session) -> dict:
+    """Telemetry follows the same freshness rule as the rest of the session's data."""
+    from . import freshness
+    ttl, final_after = freshness.policy(session.ref)
+    return {"ttl_s": ttl, "final_after": final_after}
+
+
 def lap_telemetry(session: Session, driver_number: int, lap: int) -> pd.DataFrame:
     t0, dur = lap_window(session, driver_number, lap)
     lo, hi = (t0 - pd.Timedelta(seconds=0.6)).isoformat(), (t0 + pd.Timedelta(seconds=dur + 0.6)).isoformat()
-    car = pd.DataFrame(store.get("car_data", session_key=session.ref.key, driver_number=driver_number,
+    car = pd.DataFrame(store.get("car_data", **_policy(session), session_key=session.ref.key, driver_number=driver_number,
                                  **{"date>": lo, "date<": hi}))
     if car.empty:
         raise LookupError(f"No car telemetry published for car {driver_number}, lap {lap}")
     car["date"] = _naive(car["date"])
     car = car.sort_values("date").drop_duplicates("date")
-    pos = pd.DataFrame(store.get("location", session_key=session.ref.key, driver_number=driver_number,
+    pos = pd.DataFrame(store.get("location", **_policy(session), session_key=session.ref.key, driver_number=driver_number,
                                  **{"date>": lo, "date<": hi}))
     if len(pos):
         pos["date"] = _naive(pos["date"])
@@ -101,14 +108,31 @@ def fastest_lap_number(session: Session, driver_number: int) -> int:
 
 
 def align(a: pd.DataFrame, b: pd.DataFrame, n: int = 800) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
-    """Both laps on a common distance grid (b rescaled to a's length) and the running time delta b - a."""
-    length = float(a["distance"].iat[-1])
+    """Both laps on a common distance grid (b rescaled to a's length) and the running time delta b - a.
+
+    Each lap is anchored at the timing line: 0 s at distance 0 and its official lap time at the finish, with the
+    car's own speed carrying it over the few metres before the first and after the last 4 Hz sample.
+    """
+    def extended(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        d = df["distance"].to_numpy(dtype=float)
+        t = pd.to_numeric(df["t"], errors="coerce").to_numpy(dtype=float)
+        v = pd.to_numeric(df["speed"], errors="coerce").to_numpy(dtype=float) / 3.6
+        lap = float(df.attrs.get("lap_time") or t[-1])
+        d_end = d[-1] + max(v[-1], 1.0) * max(lap - t[-1], 0.0)
+        return np.r_[0.0, d[d > 0], d_end], np.r_[0.0, t[d > 0], lap]
+
+    ext_a, ext_b = extended(a), extended(b)
+    length = float(ext_a[0][-1])
     grid = np.linspace(0, length, n)
 
-    def on_grid(df: pd.DataFrame) -> pd.DataFrame:
-        d = df["distance"].to_numpy() * (length / max(float(df["distance"].iat[-1]), 1.0))
+    def on_grid(df: pd.DataFrame, ext) -> pd.DataFrame:
+        scale = length / max(float(ext[0][-1]), 1.0)
+        d = df["distance"].to_numpy() * scale
         out = {"distance": grid}
         for c in ("t", "speed", "throttle", "brake", "rpm", "x", "y"):
+            if c == "t":
+                out[c] = np.interp(grid, ext[0] * scale, ext[1])
+                continue
             vals = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
             ok = np.isfinite(vals)
             out[c] = np.interp(grid, d[ok], vals[ok]) if ok.sum() > 2 else np.full(n, np.nan)
@@ -118,7 +142,7 @@ def align(a: pd.DataFrame, b: pd.DataFrame, n: int = 800) -> tuple[pd.DataFrame,
             out[c] = vals[idx]
         return pd.DataFrame(out)
 
-    ga, gb = on_grid(a), on_grid(b)
+    ga, gb = on_grid(a, ext_a), on_grid(b, ext_b)
     return ga, gb, gb["t"].to_numpy() - ga["t"].to_numpy()
 
 

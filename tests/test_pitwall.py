@@ -196,3 +196,4 @@ def test_turn_stats_braking_point_survives_a_dropped_sample():
                       "t": np.cumsum(10 / (speed / 3.6))})
     s = telemetry._turn_stats(g, 900)
     assert s["brake_at"] == 700 and round(s["min"]) == 80
+

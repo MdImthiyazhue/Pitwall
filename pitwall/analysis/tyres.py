@@ -1,7 +1,6 @@
 """Tyre degradation and strategy cost, from the tyredeg engine (fuel-, traffic- and SC-corrected models)."""
 from __future__ import annotations
 
-import functools
 import re
 import threading
 
@@ -11,6 +10,7 @@ import plotly.graph_objects as go
 
 from .. import blocks as B
 from ..charts import FONT, GRID, AXIS, MUTED, TEXT
+from ..data import catalog
 from ..data.catalog import SessionRef
 
 
@@ -18,24 +18,41 @@ _locks: dict[tuple[int, int], threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
-@functools.lru_cache(maxsize=8)
+_models: dict[tuple[int, int], tuple[object, float]] = {}
+
+
 def _compute(year: int, rnd: int):
-    """The race's tyre and strategy model, cached on disk: computing it takes seconds, loading it milliseconds."""
+    """The race's tyre and strategy model, cached on disk: computing it takes seconds, loading it milliseconds.
+
+    While the race is still settling (results can change after the flag) the model is rebuilt from fresh data
+    every freshness.RECHECK_S; once settled it is rebuilt one final time and then kept.
+    """
     import pickle
+    import time
     from tyredeg.analysis import analyse
     from ..config import SETTINGS
+    from ..data import freshness
+    ref = catalog.find(year, rnd, "Race")
+    held = _models.get((year, rnd))
+    if held and freshness.is_current(held[1], ref):
+        return held[0]
     path = SETTINGS.data_dir / "models" / f"race_{year}_{rnd:02d}_v1.pkl"
-    if path.exists():
+    if path.exists() and freshness.is_current(path.stat().st_mtime, ref):
         try:
-            return pickle.loads(path.read_bytes())
+            a = pickle.loads(path.read_bytes())
+            _models[(year, rnd)] = (a, path.stat().st_mtime)
+            return a
         except Exception:  # noqa: BLE001 - stale or incompatible: recompute
             pass
-    a = analyse(year, rnd, sensitivity=False)
+    # Data older than this may predate a change to the race: fetch it again.
+    refresh_before = freshness.settles_at(ref) if freshness.settled(ref) else time.time() - freshness.RECHECK_S
+    a = analyse(year, rnd, sensitivity=False, refresh_before=refresh_before)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pickle.dumps(a))
     except Exception:  # noqa: BLE001
         pass
+    _models[(year, rnd)] = (a, time.time())
     return a
 
 

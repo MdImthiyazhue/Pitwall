@@ -184,7 +184,7 @@ def _lead_car_split(ses: Session, da: pd.DataFrame, db: pd.DataFrame, label: str
         return []
     parts = sorted(((k, v) for k, v in e["parts"].items() if abs(v) >= 0.5), key=lambda kv: -abs(kv[1]))
     total = e["decomposition"]["components"]["total"]
-    txt = (f"{label}{' ' if label.endswith(':**') else ', '}**{b}** finished {abs(total):.1f} s {'behind' if total > 0 else 'ahead of'} **{a}**. "
+    txt = (f"{label}{' ' if label.endswith(':**') else ', '}**{b}** finished {abs(total):.1f} s {'behind' if total > 0 else 'ahead of'} **{a}** on the road (before any time penalties). "
            "Where that came from (positive = lost by " + b + "): "
            + "; ".join(f"{k.lower()} {v:+.1f} s" for k, v in parts[:5]) + ".")
     return [B.text(txt), _chart(plots.fig_gap_waterfall(e))]

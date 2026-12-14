@@ -51,6 +51,8 @@ in five minutes and accept a cold start.
    docker compose exec -d app sh -c "python -m pitwall.knowledge.stewards_crawl --with-regulations 2026 2025 2024 2023 2022 2021 && python -m pitwall.knowledge.ingest"
    ```
    Or build it on your own computer first: `cache/knowledge/chunks.jsonl` and `decisions.jsonl` are copied into the image.
+   After that, nothing to run by hand: after every race the server fetches new stewards' decisions and Wikipedia
+   updates itself (see *Keeping data current* below).
 7. **Update later:** `git pull && docker compose up -d --build`.
 
 ## Option B: Render (five minutes, sleeps when idle)
@@ -77,7 +79,21 @@ and in Render create a web service from that *existing image* rather than from t
 | `PITWALL_REQ_PER_MIN` | 120 | General abuse guard per IP. Built-in answers are otherwise unlimited. |
 | `PITWALL_DEFAULT_YEAR` | 2026 | Season used when a question names none. |
 | `PITWALL_DATA_DIR` | `/app/cache` | Where downloaded timing data is cached. |
+| `PITWALL_AUTO_REFRESH` | `1` | Refresh stewards' decisions and Wikipedia after each race weekend and rebuild the knowledge base. `0` turns it off. |
 | `PITWALL_CORS_ORIGINS` | `*` | Only needed if you host the front end on a different domain. |
+
+## Keeping data current
+
+- **Race data** appears about an hour after a session ends. Until the race has settled (96 hours later, once
+  post-race penalties and reviews are done) Pitwall re-checks it every 20 minutes, so a penalty handed out after the
+  flag reaches the classification, the tyre models and the season tables on its own. Then it is fetched one last
+  time and kept.
+- **Stewards' decisions and Wikipedia** are refreshed by the server 3 hours after each race, the next day and when
+  the race settles, then the search index is rebuilt in place (about 5 minutes, in the background; the FIA's
+  10-second crawl delay is respected). Documents whose PDFs are not on the server keep their indexed text, and a
+  failed Wikipedia download never shrinks the index.
+- **Hosts that wipe the disk** (Render's free plan) lose refreshed data on restart and fetch it again at the next
+  checkpoint; on Oracle the `pitwall-data` volume keeps it.
 
 ## Notes
 

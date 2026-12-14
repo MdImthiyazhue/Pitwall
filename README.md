@@ -29,6 +29,17 @@ circuit layout; chicanes are treated as one complex) and a close-up. Ask for "th
 Pitwall finds the lap, turn and other car from the stewards' decision and race control, then shows both cars on
 that lap with a corner-by-corner readout. Per-lap charts (lap times, sectors, gaps, positions) take any lap range.
 
+People and announcements outside the saved articles are looked up on Wikipedia while you wait (cached for a
+day; the article joins the knowledge base at the next refresh), and every headline the news feeds carry is kept
+in a searchable archive, so recent signings and staff changes (a new race engineer, a team boss resigning) are
+answered and attributed to the outlet that reported them.
+
+Season leaderboards rank every driver across all races: places gained on lap 1 and from grid to flag, the
+biggest single-race climbs, pit stop and pit lane times, overtakes, and wins, podiums and non-finishes. For a
+time penalty, Pitwall works out where the driver would have been classified without it. Telemetry comparisons
+split the lap corner by corner. Asked for a format (a thread, a Shorts script, a carousel, a debrief), the writer
+uses it, still with only Pitwall's numbers.
+
 The chart that supports the answer appears under it; everything else Pitwall computed is one click away, with
 sources collapsed at the bottom. Without a Gemini key the built-in engine answers on its own, unlimited.
 
@@ -98,6 +109,13 @@ driver's season and tyre wear by circuit.
   distance comes from the car's X/Y track rather than integrating speed across gaps. The time delta
   is pinned to the official lap times. Teammates share a colour, so the second driver is always
   dashed.
+- **Fresh after every race.** A session's data appears about an hour after it ends, but results can still
+  change for days (post-race penalties, reviews). Until a race has *settled* (96 hours after the flag) every cache
+  holding it (timing data, loaded sessions, tyre models, season tables, Race hub views) is re-checked every 20
+  minutes; after that Pitwall fetches it one final time and keeps it. An empty answer from the data feed is never
+  kept as final for a race that has not settled. After each Grand Prix the server also refreshes the stewards'
+  decisions and Wikipedia in the background (3 hours after the race, the next day, and when it settles) and
+  rebuilds the knowledge base; `python -m pitwall.knowledge.refresh --force` does the same by hand.
 - **Tyre analysis.** Strategy questions use the `tyredeg` engine described below. It removes fuel
   burn, track evolution, traffic and safety cars before calling anything tyre wear.
 

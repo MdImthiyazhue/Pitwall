@@ -48,6 +48,8 @@ class Settings:
     requests_per_ip_per_minute: int = int(os.environ.get("PITWALL_REQ_PER_MIN", "120"))
     cors_origins: list[str] = field(default_factory=lambda: _env_list("PITWALL_CORS_ORIGINS") or ["*"])
     default_year: int = int(os.environ.get("PITWALL_DEFAULT_YEAR", "2026"))
+    # Refresh stewards' decisions and Wikipedia in the background after each race weekend.
+    auto_refresh: bool = os.environ.get("PITWALL_AUTO_REFRESH", "1") not in ("0", "false", "no")
 
     @property
     def ai_enabled(self) -> bool:
