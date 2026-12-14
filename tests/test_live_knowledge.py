@@ -13,7 +13,19 @@ LAMBIASE = {"title": "Gianpiero Lambiase", "url": "https://en.wikipedia.org/wiki
                     "will join McLaren as chief racing officer after a period of gardening leave."}
 
 
+def _sample_index():
+    """A small stand-in for the saved knowledge base, so word rarity is realistic without this machine's data:
+    race, driver names and years are everywhere; 'engineer' is rare."""
+    from pitwall.knowledge.index import Index
+    filler = [f"Max Verstappen won the {y} race for Red Bull after a strong start." for y in range(2016, 2028)]
+    filler += [f"The {y} season had {n} races and Verstappen raced in all of them." for y, n in ((2026, 24), (2027, 24))]
+    filler += ["Lando Norris's race engineer Will Joseph celebrated the win."]
+    return Index([{"kind": "wiki", "title": f"Season {i}", "text": t} for i, t in enumerate(filler)])
+
+
 def test_live_lookup_finds_people_outside_the_saved_articles(monkeypatch, tmp_path):
+    from pitwall.knowledge import index as kb
+    monkeypatch.setattr(kb, "index", _sample_index)              # tests never depend on downloaded data
     monkeypatch.setattr(wiki, "search", lambda q, limit=5, max_age_s=86400: [
         {"title": "Gianpiero Lambiase", "snippet": "race engineer for Red Bull Racing in Formula One"},
         {"title": "Hart (surname)", "snippet": "a list of people with the surname"}])       # not F1: ignored
