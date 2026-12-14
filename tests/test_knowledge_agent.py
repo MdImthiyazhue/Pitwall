@@ -109,50 +109,113 @@ def test_tools_cite_their_sources(small_index):
     r = tools.regulations_tool("leaving the track advantage")
     assert r.sources[0]["url"].endswith("#page=12") and "[1]" in r.summary
     s = tools.stewards_tool("left the track", driver="Hadjar")
-    assert "No further action" in s.summary and s.blocks[0]["type"] == "table"
+    assert "No further action" in s.summary
+    assert s.blocks[0]["type"] == "text" and "[1]" in s.blocks[0]["markdown"] and s.blocks[1]["type"] == "table"
     k = tools.knowledge_tool("who owns formula one")
     assert "Liberty Media" in k.summary
+    assert "**Most relevant passage:** “The Formula One Group is owned by Liberty Media.”" in k.blocks[0]["markdown"]
 
 
-def test_agent_loop_runs_tools_and_renumbers_citations(small_index, monkeypatch):
-    """A simulated model: first asks for two searches, then writes the answer citing both results."""
-    calls = []
+def _fake_llm(plan_calls, written):
+    """Plan call returns tool calls; the writing call (no tools offered) returns the written answer."""
+    def gen(contents, system, tool_decls, temperature=0.3, on_text=None, allow_tools=True):
+        if tool_decls:
+            return {"role": "model", "parts": [{"functionCall": c} for c in plan_calls]}
+        if on_text:
+            on_text(written)
+        return {"role": "model", "parts": [{"text": written}]}
+    return gen
 
-    def fake_generate(contents, system, tool_decls, temperature=0.3, on_text=None, allow_tools=True):
-        calls.append(contents)
-        if len(calls) == 1:
-            return {"role": "model", "parts": [
-                {"functionCall": {"name": "search_regulations", "args": {"query": "leaving the track"}}},
-                {"functionCall": {"name": "search_stewards_decisions", "args": {"query": "left the track", "driver": "Hadjar"}}}]}
-        returned = json.dumps(contents[-1])
-        assert "[1]" in returned and "[2]" in returned                # stewards results were shifted past the rule's [1]
-        return {"role": "model", "parts": [{"text": "Hadjar gave the place back, so no action [2], as B1.8.6 allows [1].\n"
-                                                     "FOLLOW-UPS: What is B1.8.6? | Other track-limit cases? | Who won?"}]}
 
-    monkeypatch.setattr(agent.llm, "generate", fake_generate)
+def test_written_answer_keeps_only_numbers_pitwall_produced(small_index, monkeypatch):
+    written = ("Hadjar left the track but gave the place back, so the stewards took no further action. "
+               "This happened on lap 41 of the race. "                      # 41 is not in Pitwall's results
+               "Drivers may rejoin only without gaining a lasting advantage.\n"
+               "CHART: b2\nFOLLOW-UPS: What is B1.8.6? | Other cases? | Who won?")
+    monkeypatch.setattr(agent.llm, "generate", _fake_llm(
+        [{"name": "search_stewards_decisions", "args": {"query": "left the track", "driver": "Hadjar"}}], written))
     events = list(agent.answer("Why was Hadjar not penalised in Abu Dhabi?"))
-    kinds = [e["event"] for e in events]
-    assert kinds.count("tool") == 4                                 # running + done for each tool
-    ans = next(e for e in events if e["event"] == "answer")["markdown"]
-    assert "FOLLOW-UPS" not in ans and "[2]" in ans
-    src = next(e for e in events if e["event"] == "block" and e["block"]["type"] == "sources")["block"]["items"]
-    assert [s["n"] for s in src] == [1, 2] and all(s["cited"] for s in src)
+    final = next(e for e in events if e["event"] == "answer")["markdown"]
+    assert "lap 41" not in final and "no further action" in final and "lasting advantage" in final
+    assert "CHART" not in "".join(e.get("text", "") for e in events if e["event"] == "answer_delta")
+    shown = [e["block"] for e in events if e["event"] == "block" and not e["block"].get("optional")]
+    assert [b["type"] for b in shown] == ["table", "sources"]               # the writer's chosen item (b2)
     assert next(e for e in events if e["event"] == "suggestions")["items"][0] == "What is B1.8.6?"
-    assert events[-1]["event"] == "done"
 
 
-def test_agent_reports_tool_errors_to_the_model(monkeypatch, small_index):
-    seen = []
+def test_mostly_invented_answer_falls_back_to_pitwall_text(small_index, monkeypatch):
+    written = "The cost cap is 500 million. It rose by 12 per cent in 2024. Teams pay 30 million in fines.\nCHART: none"
+    monkeypatch.setattr(agent.llm, "generate", _fake_llm([{"name": "search_regulations", "args": {"query": "cost cap"}}], written))
+    final = next(e for e in agent.answer("What is the cost cap?") if e["event"] == "answer")["markdown"]
+    assert "500 million" not in final and "215 million" in final            # Pitwall's own clause text instead
 
-    def fake_generate(contents, system, tool_decls, temperature=0.3, on_text=None, allow_tools=True):
-        seen.append(contents[-1])
-        if len(seen) == 1:
-            return {"role": "model", "parts": [{"functionCall": {"name": "session_results", "args": {"grand_prix": "Atlantis"}}}]}
-        return {"role": "model", "parts": [{"text": "There is no such Grand Prix."}]}
 
-    monkeypatch.setattr(agent.llm, "generate", fake_generate)
+def test_tool_errors_are_reported_not_invented(monkeypatch, small_index):
+    monkeypatch.setattr(agent.llm, "generate", _fake_llm([{"name": "session_results", "args": {"grand_prix": "Atlantis"}}],
+                                                         "I could not find a Grand Prix called Atlantis.\nCHART: none"))
     monkeypatch.setattr(tools, "_session", lambda *a, **k: (_ for _ in ()).throw(LookupError("No 2026 Grand Prix matches 'Atlantis'")))
     events = list(agent.answer("Who won in Atlantis?"))
     assert any(e["event"] == "tool" and e["state"] == "error" for e in events)
-    assert "Atlantis" in json.dumps(seen[-1])
-    assert next(e for e in events if e["event"] == "answer")["markdown"] == "There is no such Grand Prix."
+    assert "Atlantis" in next(e for e in events if e["event"] == "answer")["markdown"]
+
+
+def test_verify_tolerates_rounding_and_lap_times():
+    text, kept, dropped = agent.verify("He won by 3.9 s. His best lap was 1:21.786. He started 22nd.", "gap 3.857 best 1:21.786 grid 19")
+    assert "3.9" in text and "1:21.786" in text and "22nd" not in text and (kept, dropped) == (2, 1)
+
+
+@pytest.mark.parametrize("question,fmt", [
+    ("Who won the last race?", "short_fact"), ("Why did Russell lose to Antonelli?", "explanation"),
+    ("Compare Norris and Verstappen in Japan", "comparison"), ("Show me the tyre strategy chart", "visual"),
+    ("Give me a full report on Monza", "full_report"),
+])
+def test_answer_format_follows_the_question(question, fmt):
+    from pitwall import present
+    assert present.guess_format(question) == fmt
+
+
+def test_arrange_offers_what_the_question_does_not_need():
+    from pitwall import present
+    blocks = [{"type": "text", "markdown": "x"}, {"type": "kpis", "items": []}, {"type": "chart", "title": "A"},
+              {"type": "chart", "title": "B"}, {"type": "table", "title": "T", "columns": [], "rows": []}]
+    short = present.arrange(blocks, "short_fact")
+    assert [b["optional"] for b in short] == [False, False, True, True, True]
+    expl = present.arrange(blocks, "explanation")
+    assert [b["optional"] for b in expl] == [False, False, False, True, True]
+    assert not any(b["optional"] for b in present.arrange(blocks, "visual"))
+
+
+INFOBOX = """{{Infobox Formula One constructor
+| Constructor_name          = {{Flagicon|ITA}} Ferrari
+| Base                      = [[Maranello]], Modena, Italy
+| Founders                  = [[Enzo Ferrari]]
+| Principal                 = [[Benedetto Vigna]] (''interim'')<ref name="v">{{cite web |title=Vasseur resigns as Ferrari team boss |url=https://www.bbc.com/sport/formula1/x |publisher=BBC |date=14 December 2026}}</ref><br>[[Jérôme d'Ambrosio]] (deputy)
+| 2026 Drivers              = 16. {{Flagicon|MON}} [[Charles Leclerc]]<br />44. {{Flagicon|GBR}} [[Lewis Hamilton|Hamilton]]
+| Website                   = {{URL|https://ferrari.com/formula1}}
+}}
+'''Scuderia Ferrari''' is the racing division..."""
+
+
+def test_infobox_fields_are_clean_and_keep_their_references():
+    from pitwall.knowledge import facts
+    f = facts.infobox(INFOBOX)
+    assert f["principal"]["value"] == "Benedetto Vigna (interim); Jérôme d'Ambrosio (deputy)"
+    assert f["principal"]["refs"][0] == {"title": "Vasseur resigns as Ferrari team boss", "url": "https://www.bbc.com/sport/formula1/x",
+                                         "date": "14 December 2026", "publisher": "BBC"}
+    assert f["2026 drivers"]["value"] == "16. Charles Leclerc; 44. Hamilton"
+    assert f["base"]["value"] == "Maranello, Modena, Italy" and "website" not in f
+
+
+def test_fact_lookup_answers_from_the_infobox(monkeypatch):
+    from pitwall.knowledge import facts
+    rows = [{"title": "Scuderia Ferrari", "url": "https://w/SF", "fetched": "14 Dec 2026", "category": "teams",
+             "fields": facts.infobox(INFOBOX)},
+            {"title": "Formula One Group", "url": "https://w/F1G", "fetched": "14 Dec 2026", "category": "business",
+             "fields": {"owner": {"value": "Liberty Media", "refs": []}}}]
+    monkeypatch.setattr(facts, "_facts", lambda: rows)
+    f, hits = facts.lookup("Who is the team principal of Ferrari?")
+    assert f["title"] == "Scuderia Ferrari" and hits[0][1]["value"].startswith("Benedetto Vigna")
+    f, hits = facts.lookup("Who owns Formula One?")
+    assert f["title"] == "Formula One Group" and hits[0][1]["value"] == "Liberty Media"
+    lines, src = tools._fact_answer("Who is the team principal of Ferrari?", 0)
+    assert "Benedetto Vigna" in lines[1] and "[1][2]" in lines[1] and src[1]["url"] == "https://www.bbc.com/sport/formula1/x"

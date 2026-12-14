@@ -15,7 +15,7 @@ import pandas as pd
 from .. import blocks as B
 from ..data.session import Session
 from . import race
-from .common import clean_race_laps, positions_by_lap
+from .common import clean_race_laps, gaps_to_leader, positions_by_lap
 
 
 def resolve_teams(ses: Session, names: list[str]) -> list[str]:
@@ -165,7 +165,7 @@ def _race_battle(ses: Session, teams: list[str], text: str) -> list[dict]:
     return blocks
 
 
-def _lead_car_split(ses: Session, da: pd.DataFrame, db: pd.DataFrame) -> list[dict]:
+def _lead_car_split(ses: Session, da: pd.DataFrame, db: pd.DataFrame, label: str = "Between the lead cars") -> list[dict]:
     """Exact split of the gap between each team's best finisher (tyre-strategy engine, Grand Prix only)."""
     if ses.ref.name != "Race":
         return []
@@ -184,7 +184,7 @@ def _lead_car_split(ses: Session, da: pd.DataFrame, db: pd.DataFrame) -> list[di
         return []
     parts = sorted(((k, v) for k, v in e["parts"].items() if abs(v) >= 0.5), key=lambda kv: -abs(kv[1]))
     total = e["decomposition"]["components"]["total"]
-    txt = (f"Between the lead cars, **{b}** finished {abs(total):.1f} s {'behind' if total > 0 else 'ahead of'} **{a}**. "
+    txt = (f"{label}{' ' if label.endswith(':**') else ', '}**{b}** finished {abs(total):.1f} s {'behind' if total > 0 else 'ahead of'} **{a}**. "
            "Where that came from (positive = lost by " + b + "): "
            + "; ".join(f"{k.lower()} {v:+.1f} s" for k, v in parts[:5]) + ".")
     return [B.text(txt), _chart(plots.fig_gap_waterfall(e))]
@@ -286,4 +286,85 @@ def driver_race(ses: Session, code: str, **_) -> list[dict]:
         except Exception:  # noqa: BLE001
             pass
     blocks += [b for b in race.gaps(ses, [code] + mate["code"].tolist()[:1]) if b["type"] == "chart"][:1]
+    return blocks
+
+
+def driver_comparison(ses: Session, drivers: list[str], **_) -> list[dict]:
+    """Two drivers in one session, written up as an explanation: verdict, qualifying, the race between them,
+    pace, strategy and pit stops, and (Grand Prix) an exact split of the final gap."""
+    if len(drivers) < 2:
+        return [B.notice("Name two drivers to compare.", "info")]
+    a, b = drivers[:2]
+    if not ses.ref.is_race:
+        from . import telemetry
+        return telemetry.compare(ses, [a, b])
+    c = race.classification(ses)
+    ra, rb = c[c["code"] == a], c[c["code"] == b]
+    if ra.empty or rb.empty:
+        return [B.notice(f"{a} or {b} is not in the {ses.ref.label} classification.", "warning")]
+    ra, rb = ra.iloc[0], rb.iloc[0]
+    ahead, behind = (a, b) if (ra["position"] or 99) < (rb["position"] or 99) else (b, a)
+    rah, rbe = (ra, rb) if ahead == a else (rb, ra)
+
+    def res(r):
+        return f"P{int(r['position'])}" if r["status"] == "Finished" else r["status"]
+
+    sections = []
+    gap_txt = ""
+    if rah["status"] == "Finished" and rbe["status"] == "Finished":
+        ga = pd.to_numeric(rah["gap_to_leader"], errors="coerce")
+        gb = pd.to_numeric(rbe["gap_to_leader"], errors="coerce")
+        if pd.notna(ga) and pd.notna(gb) and rah["number_of_laps"] == rbe["number_of_laps"]:
+            gap_txt = f", {gb - ga:.1f} s ahead at the flag"
+    sections.append(f"**Verdict:** {ahead} finished ahead of {behind} at the {ses.ref.year} {ses.ref.gp}: "
+                    f"{ahead} {res(rah)} vs {behind} {res(rbe)}{gap_txt}"
+                    + (f"; {rah['points']:g} points to {rbe['points']:g}." if pd.notna(rah.get("points")) else "."))
+    if pd.notna(ra.get("grid")) and pd.notna(rb.get("grid")):
+        sections.append(f"**Qualifying:** {a} started P{int(ra['grid'])}, {b} P{int(rb['grid'])}"
+                        + (f" ({'the same order they finished' if (ra['grid'] < rb['grid']) == (ahead == a) else 'the reverse of how they finished'})." ))
+    # the race between them, lap by lap
+    G = gaps_to_leader(ses)
+    xa = G[G["code"] == a].set_index("lap")["cross"]
+    xb = G[G["code"] == b].set_index("lap")["cross"]
+    d = (xb - xa).dt.total_seconds().dropna()                       # > 0: a ahead on the road
+    if len(d) > 3:
+        a_ahead = int((d > 0).sum())
+        swings = d.diff().abs()
+        big = swings[swings > 8].index.tolist()[:4]
+        pit_laps = set(ses.laps[(ses.laps["code"].isin([a, b])) & (ses.laps["pit_in"] | ses.laps["pit_out"])]["lap"])
+        moments = [f"lap {int(l)}" + (" (pit stops)" if l in pit_laps or l - 1 in pit_laps else "") for l in big]
+        sections.append(f"**On track:** {a} was ahead for {a_ahead} of {len(d)} laps, {b} for {len(d) - a_ahead}. "
+                        f"The gap peaked at {d.abs().max():.1f} s on lap {int(d.abs().idxmax())}"
+                        + (f"; the biggest swings came on {', '.join(moments)}." if moments else "."))
+    ov = ses.overtakes
+    if len(ov):
+        pair = ov[((ov["overtaker"] == a) & (ov["overtaken"] == b)) | ((ov["overtaker"] == b) & (ov["overtaken"] == a))]
+        if len(pair):
+            sections.append(f"**Passes between them:** {', '.join(f'{r.overtaker} on {r.overtaken}' + (f' (lap {int(r.lap_number)})' if 'lap_number' in pair and pd.notna(r.lap_number) else '') for r in pair.itertuples())}.")
+    clean = clean_race_laps(ses)
+    med = clean.groupby("code")["lap_time_s"].median()
+    if a in med and b in med:
+        dp = med[b] - med[a]
+        quick = a if dp > 0 else b
+        sections.append(f"**Race pace:** on clean laps {quick} was {abs(dp):.3f} s/lap quicker "
+                        f"({a} {B.fmt_lap(med[a])}, {b} {B.fmt_lap(med[b])}); fuel and tyre age differ by stint, so the "
+                        "split below separates those effects.")
+    st = ses.stints
+    pits = ses.pits
+    stops = {x: int(st.loc[st["code"] == x, "stint"].max() - 1) if (st["code"] == x).any() else 0 for x in (a, b)}
+    stat = {x: pits.loc[pits["code"] == x, "stop_s"].dropna() for x in (a, b)} if len(pits) else {}
+    sections.append(f"**Strategy:** {a} {_plan(st, a)} ({stops[a]} stop{'s' if stops[a] != 1 else ''}), "
+                    f"{b} {_plan(st, b)} ({stops[b]} stop{'s' if stops[b] != 1 else ''})."
+                    + (f" Average stationary time {stat[a].mean():.1f} s vs {stat[b].mean():.1f} s." if stat and len(stat[a]) and len(stat[b]) else ""))
+    blocks = [B.text("\n\n".join(sections))]
+    blocks += _lead_car_split(ses, pd.DataFrame([{"code": ahead, "finish": rah["position"]}]),
+                              pd.DataFrame([{"code": behind, "finish": rbe["position"]}]), "**Where the gap came from:**") if rah["status"] == rbe["status"] == "Finished" else []
+    blocks.append(B.kpis([(a, res(ra), f"from P{int(ra['grid'])}" if pd.notna(ra.get("grid")) else None),
+                          (b, res(rb), f"from P{int(rb['grid'])}" if pd.notna(rb.get("grid")) else None),
+                          ("Clean-lap pace", f"{(med.get(b, np.nan) - med.get(a, np.nan)):+.3f} s/lap", f"{b} vs {a}"),
+                          ("Stops", f"{stops[a]} vs {stops[b]}", f"{a} vs {b}")]))
+    blocks += [x for x in race.gaps(ses, [a, b]) if x["type"] == "chart"][-1:]
+    blocks += [x for x in race.pace(ses, [a, b]) if x["type"] == "chart"]
+    blocks += [x for x in race.strategy(ses, [a, b]) if x["type"] == "chart"]
+    blocks += [x for x in race.gaps(ses, [a, b]) if x["type"] == "chart"][:1]
     return blocks

@@ -55,6 +55,7 @@ INTENTS: list[tuple[str, float, list[str]]] = [
     ("practice", 3, [r"\bpractice\b", r"\bfp[123]\b", r"\blong[- ]runs?\b", r"\bfriday\b"]),
     ("standings", 3, [r"\bstandings?\b", r"\bchampionship\b", r"\bpoints?\b", r"\btitle\b", r"\bleading the\b", r"\bconstructors?\b"]),
     ("driver_race", 0, []),
+    ("driver_compare", 0, []),
     ("team_compare", 4, [r"\bteams? (battle|comparison|fight)\b", r"\bconstructors? (battle|fight)\b"]),
     ("teammates", 4, [r"\bteam ?mates?\b", r"\bhead[- ]to[- ]head\b", r"\bh2h\b", r"\bintra[- ]team\b"]),
     ("driver_season", 3, [r"\bseason\b", r"\bthis year\b", r"\bso far\b", r"\bcareer\b", r"\bform\b"]),
@@ -244,8 +245,8 @@ def _resolve_intent(q: Query, t: str) -> None:
     if q.intent in ("unknown", "overview", "quali", "practice") and len(q.drivers) == 2 and re.search(r"\b(vs|versus|against|compared?)\b", t):
         if q.laps or q.session in ("Qualifying", "Sprint Qualifying") or (q.session and q.session.startswith("Practice")):
             q.intent = "telemetry"
-        elif q.intent == "unknown":
-            q.intent = "gaps"
+        else:
+            q.intent = "driver_compare"
     if q.intent == "unknown":
         if q.drivers and len(q.drivers) == 2 and q.session in ("Qualifying", "Sprint Qualifying"):
             q.intent = "telemetry"

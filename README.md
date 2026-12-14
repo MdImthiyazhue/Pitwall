@@ -14,13 +14,21 @@ It works out the season, Grand Prix, session and drivers you mean, runs the anal
 data, and streams back an answer with charts, tables and follow-up questions. Any answer, or the
 whole conversation, exports as a self-contained HTML report.
 
-**How it answers.** With a Gemini key configured, an AI agent plans and writes: it decides which of Pitwall's
-analyses to run and which of its documents to read, then explains the result with numbered citations. It never
-answers from memory. Every number comes from Pitwall's own analysis of the timing data, and every rule, decision
-or fact from Pitwall's knowledge base, with links to the exact FIA page or document. Without a key (or when a
-visitor's AI allowance runs out) the built-in engine answers on its own: it understands the question, runs the
-same analyses and retrieves the governing clauses and decisions. Free and unlimited, but without the written
-synthesis.
+**How it answers.** Pitwall does the work; a language model (Gemini) only plans and phrases it:
+
+1. **Plan:** the model reads the question and picks Pitwall's analyses and searches (all at once, in parallel).
+2. **Compute:** Pitwall runs them on the timing data, tyre models, FIA rulebook, stewards' decisions and its
+   facts store (Wikipedia infoboxes: current team principals, owners, drivers).
+3. **Write:** the model writes a clear, conversational answer from Pitwall's results only.
+4. **Verify:** Pitwall checks every number in that answer against its own results. Sentences with a number it
+   did not produce are removed; if too much fails, Pitwall's own write-up is shown instead.
+
+The chart that supports the answer appears under it; everything else Pitwall computed is one click away, with
+sources collapsed at the bottom. Without a Gemini key the built-in engine answers on its own, unlimited.
+
+**Home page.** Date-wise F1 headlines from BBC Sport, Autosport, Motorsport.com, Formula1.com, RaceFans and
+PlanetF1, with the same story merged across outlets and a breaking-news banner when three or more outlets
+report a story within eight hours. Stories open on the publisher's site; one click asks Pitwall about them.
 
 **Beyond the timing screen.** Pitwall's knowledge base holds:
 

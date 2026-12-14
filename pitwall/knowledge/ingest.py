@@ -54,9 +54,9 @@ def _wiki_chunks(art: dict, category: str, max_chars: int = 1500) -> list[dict]:
         body = " ".join(body.split())
         if len(body) < 120:
             continue
-        for i in range(0, len(body), max_chars - 150):
-            part = body[i:i + max_chars]
+        for i, part in enumerate(regulations._split(body, max_chars)):      # whole sentences, never mid-word
             out.append({"id": f"wiki:{art['title']}:{path}:{i}", "kind": "wiki", "category": category, "year": None,
+                        "fetched": art.get("fetched") or time.strftime("%d %b %Y"),
                         "source": "Wikipedia (CC BY-SA 4.0)", "ref": "", "heading": path, "article": "",
                         "title": f"{art['title']} – {path}", "text": part,
                         "url": art["url"] + ("#" + path.split(" › ")[-1].replace(" ", "_") if path != "Introduction" else "")})
@@ -75,7 +75,7 @@ def build_wiki(drivers: list[str]) -> list[dict]:
         t = wiki.search_title(f"{name} racing driver Formula One")
         if t:
             titles.append((t, "people"))
-    out, seen = [], set()
+    out, seen, facts = [], set(), []
     for t, cat in titles:
         try:
             art = wiki.article(t)
@@ -86,7 +86,15 @@ def build_wiki(drivers: list[str]) -> list[dict]:
             continue
         seen.add(art["title"])
         out += _wiki_chunks(art, cat)
-    print(f"  wikipedia: {len(seen)} articles, {len(out)} passages", flush=True)
+        if cat != "races":                       # race reports have no useful infobox facts
+            try:
+                fields, fetched = wiki.infobox_fields(art["title"])
+                if fields:
+                    facts.append({"title": art["title"], "url": art["url"], "fetched": fetched, "category": cat, "fields": fields})
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ! infobox {t}: {exc}", flush=True)
+    (kb_dir() / "facts.jsonl").write_text("\n".join(json.dumps(f, ensure_ascii=False) for f in facts), encoding="utf-8")
+    print(f"  wikipedia: {len(seen)} articles, {len(out)} passages, {len(facts)} infoboxes", flush=True)
     return out
 
 
@@ -120,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     (kb_dir() / "chunks.jsonl").write_text("\n".join(json.dumps(c, ensure_ascii=False) for c in chunks), encoding="utf-8")
     (kb_dir() / "decisions.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8")
     reload()
+    from .facts import reload as reload_facts
+    reload_facts()
     print(f"knowledge base: {len(chunks)} passages, {len(records)} stewards documents ({time.time() - t0:.0f}s)", flush=True)
     return 0
 

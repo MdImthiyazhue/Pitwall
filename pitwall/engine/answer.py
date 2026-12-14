@@ -14,6 +14,7 @@ import traceback
 from collections.abc import Iterator
 
 from .. import blocks as B
+from .. import present
 from ..analysis import compare, quali, race, season, telemetry, tyres
 from ..data import catalog
 from ..data.session import load_ref
@@ -28,7 +29,7 @@ TITLES = {
     "fastest": "Fastest laps & speed", "race_control": "Race control", "weather": "Weather", "overtakes": "Overtakes",
     "quali": "Qualifying", "practice": "Practice", "telemetry": "Telemetry", "degradation": "Tyre degradation",
     "strategy_cost": "Strategy cost", "pit_losses": "Pit-stop losses", "confounders": "Fuel, traffic & conditions",
-    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "stewards": "Stewards & incidents", "rules": "Regulations", "knowledge": "F1 knowledge", "driver_race": "Driver's race", "standings": "Championship", "teammates": "Teammate head-to-head",
+    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "stewards": "Stewards & incidents", "rules": "Regulations", "knowledge": "F1 knowledge", "driver_race": "Driver's race", "driver_compare": "Driver comparison", "standings": "Championship", "teammates": "Teammate head-to-head",
     "driver_season": "Driver season", "tyre_season": "Tyre wear across the season", "report": "Race report",
 }
 TYRE_INTENTS = {"degradation", "strategy_cost", "pit_losses", "confounders", "scorecard"}
@@ -85,6 +86,8 @@ def _run(q: Query, ref, text: str) -> list[dict]:
         return compare.team_battle(ses, q.teams, text=text)
     if i == "driver_race" and q.drivers:
         return compare.driver_race(ses, q.drivers[0])
+    if i == "driver_compare" and len(q.drivers) >= 2:
+        return compare.driver_comparison(ses, q.drivers[:2])
     if q.teams and not q.drivers:
         # "McLaren's strategy", "Ferrari pace": the team's drivers in this session
         names = compare.resolve_teams(ses, q.teams)
@@ -183,7 +186,7 @@ def answer(text: str, context: Query | None = None) -> Iterator[dict]:
                "session": None, "drivers": q.drivers, "year": q.year}
         yield {"event": "status", "text": "Searching the rulebook, stewards' decisions and articles…"}
         try:
-            for b in knowledge.answer(q, text):
+            for b in present.arrange(knowledge.answer(q, text), None, text):
                 yield {"event": "block", "block": b}
         except Exception as exc:  # noqa: BLE001
             log.error("knowledge answer failed: %s", exc)
@@ -210,7 +213,7 @@ def answer(text: str, context: Query | None = None) -> Iterator[dict]:
         log.error("analysis failed: %s\n%s", exc, traceback.format_exc())
         blocks = [B.notice(f"Something went wrong while building that answer ({type(exc).__name__}). Try another question "
                            "or a different session.", "error")]
-    for b in blocks:
+    for b in present.arrange(blocks, None, text):        # show what the question needs, offer the rest
         yield {"event": "block", "block": b}
     yield {"event": "suggestions", "items": suggest(q, ref) if ref or q.intent in SEASON_INTENTS else EXAMPLES[:4]}
     yield {"event": "done", "query": q.to_dict()}

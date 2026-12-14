@@ -38,6 +38,12 @@ def warm(year: int, telemetry: bool = False) -> None:
                     T.lap_telemetry(ses, n, T.fastest_lap_number(ses, n))
                 except Exception as exc:  # noqa: BLE001 - keep warming the rest
                     print(f"  ! telemetry {code}: {exc}", flush=True)
+        if r.session_name == "Race":
+            try:
+                from .analysis.tyres import _compute
+                _compute(year, int(r.round))              # precompute the race's tyre and strategy model
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ! model {r.gp}: {exc}", flush=True)
         print(f"[{i}/{len(s)}] {r.gp} · {r.session_name} ({time.time() - t0:.0f}s)", flush=True)
 
 

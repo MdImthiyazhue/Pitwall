@@ -8,6 +8,7 @@ Each tool runs Pitwall's own analysis or knowledge search and returns:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import inspect
 import re
 from typing import Any, Callable
 
@@ -88,7 +89,7 @@ def summarise(blocks: list[dict], limit: int = 5000) -> str:
 
 def _analysis_result(blocks: list[dict], ref: SessionRef | None, what: str) -> ToolResult:
     label = ref.label if ref else what
-    return ToolResult(summarise(blocks), [b for b in blocks if b["type"] not in ("text", "suggestions")],
+    return ToolResult(summarise(blocks), [b for b in blocks if b["type"] != "suggestions"],
                       [{"title": f"Pitwall analysis: {what} – {label}", "url": None, "kind": "analysis",
                         "snippet": "Computed from official F1 timing data (OpenF1)."}], ref)
 
@@ -132,6 +133,12 @@ def race_analysis_tool(analysis: str, year=None, grand_prix=None, session=None, 
 def driver_session_tool(driver: str, year=None, grand_prix=None, session=None) -> ToolResult:
     ref = _session(year, grand_prix, session)
     return _analysis_result(compare.driver_race(load_ref(ref), driver.upper()[:3]), ref, f"{driver.upper()[:3]}'s session")
+
+
+def driver_comparison_tool(drivers: list[str], year=None, grand_prix=None, session=None) -> ToolResult:
+    ref = _session(year, grand_prix, session)
+    d = _drivers(drivers)
+    return _analysis_result(compare.driver_comparison(load_ref(ref), d), ref, "driver comparison " + " vs ".join(d))
 
 
 def team_comparison_tool(teams: list[str], year=None, grand_prix=None, session=None, question: str = "") -> ToolResult:
@@ -193,6 +200,13 @@ def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> Too
     text = (f"Race control messages ({ref.label}{', car ' + str(num) if num else ''}):\n" + ("\n".join(lines[:40]) or "none")
             + "\n\nStewards' decisions for this event" + (f" involving car {num}" if num else "") + ":\n"
             + ("\n".join(_decision_line(d, i + 1) for i, d in enumerate(decs[:12])) or "none in the knowledge base"))
+    who = f"{driver.upper()[:3]} (car {num})" if num else "the field"
+    md = [f"**What happened** ({ref.label}): race control logged {len(lines)} incident message(s) for {who}"
+          + (f"; the last one: “{lines[-1].split(': ', 1)[-1]}”." if lines else ".")]
+    if decs:
+        md.append("\n**The stewards' decisions:**\n" + "\n".join(_decision_bullet(d, i) for i, d in enumerate(decs[:6], 1)))
+    else:
+        md.append("\nNo stewards' decision for this session is in the knowledge base yet.")
     # For a driver's penalties, add the rule they broke and how comparable cases were judged.
     if num is not None:
         for d in [x for x in decs if x["kind"] == "decision" and "no further action" not in (x.get("penalties") or [])][:2]:
@@ -201,15 +215,20 @@ def incidents_tool(year=None, grand_prix=None, session=None, driver=None) -> Too
             if clause:
                 src.append({"title": clause["title"], "url": clause["url"], "kind": "regulation", "snippet": clause["text"][:220]})
                 text += f"\n\nThe rule cited ({rule}) [{len(src)}]: {clause['text'][:900]}"
+                md.append(f"\n**The rule ({rule}):** “{best_sentences(clause['text'], (d.get('infringement') or '') + ' ' + (d.get('fact') or ''), 3, 520)}” [{len(src)}]")
             head, cases = precedent(d)
             if head:
                 text += "\n\n" + head + " Recent examples:"
+                bullets = []
                 for c in cases:
                     src.append(_decision_source(c))
                     text += "\n" + _decision_line(c, len(src))
-    table = B.table(pd.DataFrame({"Lap / time": [ln.split(":")[0] for ln in lines[:40]], "Message": [ln.split(": ", 1)[-1] for ln in lines[:40]]}),
-                    "Race control messages") if lines else None
-    return ToolResult(text, [table] if table else [], src, ref)
+                    bullets.append(_decision_bullet(c, len(src)))
+                verdict = _consistency(d, cases)
+                md.append(f"\n**{head.split(':', 1)[0]}:**{head.split(':', 1)[1]}" + (f" {verdict}" if verdict else "") + "\n" + "\n".join(bullets))
+    table = B.table(pd.DataFrame({"Lap": [ln.split(":")[0].replace("Lap ", "") for ln in lines[:40]],
+                                  "Message": [ln.split(": ", 1)[-1] for ln in lines[:40]]}), "Race control messages") if lines else None
+    return ToolResult(text, [B.text("\n".join(md))] + ([table] if table else []), src, ref)
 
 
 def _same_event(a: str, b: str) -> bool:
@@ -226,12 +245,99 @@ def _decision_line(d: dict, n: int | None = None) -> str:
     return f"{tag}{d['year']} {d['event']}: {d['title']}. Outcome: {', '.join(d.get('penalties') or [])}. {(d.get('body') or '')[:1200]}"
 
 
+_EVIDENCE = re.compile(r"^(The Stewards (heard|reviewed|received|examined|considered|summoned)|Competitors are reminded|"
+                       r"Decisions of the Stewards)", re.I)
+
+
+def _reasoning(reason: str, limit: int = 460) -> str:
+    """The stewards' actual reasoning: skip the standard 'we heard / reviewed the evidence' sentences."""
+    sents = [x.strip() for x in re.split(r"(?<=[.;])\s+(?=[A-Z(])", reason) if x.strip()]
+    keep = [x for x in sents if not _EVIDENCE.match(x)] or sents
+    out = " ".join(keep[:3])
+    return out[:limit] + ("…" if len(out) > limit else "")
+
+
+def _decision_bullet(d: dict, n: int) -> str:
+    who = f"Car {d['car']} {d.get('driver') or ''}".strip() if d.get("car") else (d.get("competitor") or "")
+    if d["kind"] == "decision":
+        why = _reasoning(d.get("reason") or "")
+        return (f"- **{d['year']} {d['event']}**, {d.get('session') or ''}: {who}, {d.get('infringement') or d['title']} → "
+                f"**{', '.join(d.get('penalties') or [])}**. {why} [{n}]")
+    return f"- **{d['year']} {d['event']}**: {d['title']} → **{', '.join(d.get('penalties') or [])}**. [{n}]"
+
+
 def _decision_source(d: dict) -> dict:
     return {"title": f"Stewards: {d['year']} {d['event']} – {d['title']}" + (f" (Doc {d['document']})" if d.get("document") else ""),
             "url": d["url"], "kind": "stewards", "snippet": (d.get("decision") or ", ".join(d.get("penalties") or []))[:200]}
 
 
 # --------------------------------------------------------------------------- knowledge tools
+def best_sentences(text: str, query: str, n: int = 3, limit: int = 600) -> str:
+    """The sentences of a passage that best match the question, in their original order (extractive, no rewriting)."""
+    sents = [x.strip() for x in re.split(r"(?<=[.;!?])\s+(?=[A-Z(\"“])", text) if len(x.strip()) > 20]
+    if not sents:
+        return text[:limit]
+    q = set(kb.tokens(kb.expand(query)))
+    scored = sorted(range(len(sents)), key=lambda i: -len(q & set(kb.tokens(sents[i]))))[:n]
+    out = " ".join(sents[i] for i in sorted(scored))
+    return out[:limit] + ("…" if len(out) > limit else "")
+
+
+def _best_sentence(hits: list[tuple[float, dict]], query: str) -> tuple[int, str]:
+    """The single sentence across the top passages that best matches the question (quoted, not rewritten)."""
+    q = set(kb.tokens(kb.expand(query)))
+    who = bool(re.match(r"\s*(who|what) (is|was|are)\b", query, re.I))
+    best = (-1.0, 1, "")
+    for i, (score, c) in enumerate(hits, 1):
+        # A passage *about* the subject (its title names it) beats one that merely mentions it.
+        title_words = set(kb.tokens(c["title"].split(" – ")[0]))
+        about = len(q & title_words)
+        for sent in re.split(r"(?<=[.;!?])\s+(?=[A-Z(\"“])", c["text"]):
+            if len(sent) < 30 or not sent[0].isupper():
+                continue
+            toks = kb.tokens(sent)
+            density = len(q & set(toks)) / (1 + 0.05 * len(toks))
+            val = density + 1.5 * about + (0.8 if who and c.get("heading") == "Introduction" else 0) + 0.01 * score
+            if val > best[0]:
+                best = (val, i, sent.strip())
+    return best[1], best[2][:400]
+
+
+def _fact_answer(question: str, offset: int) -> tuple[list[str], list[dict]]:
+    """Answer from the subject's Wikipedia infobox when the question asks for a field it holds."""
+    from ..knowledge import facts
+    found = facts.lookup(question)
+    if not found:
+        return [], []
+    f, hits = found
+    src = [{"title": f"{f['title']} (Wikipedia infobox, fetched {f.get('fetched') or 'at build time'})", "url": f["url"],
+            "kind": "article", "snippet": "; ".join(f"{k}: {v['value']}" for k, v in list(f["fields"].items())[:4])[:220]}]
+    n = offset + 1
+    if not hits:
+        return [], []
+    lines = []
+    for key, v in hits[:4]:
+        cite = f"[{n}]"
+        for r in v.get("refs") or []:
+            if r.get("url"):
+                src.append({"title": f"{r.get('publisher') or 'Source'}: {r.get('title') or r['url']}" + (f" ({r['date']})" if r.get("date") else ""),
+                            "url": r["url"], "kind": "article", "snippet": f"Reference for {f['title']} – {key}"})
+                cite += f"[{offset + len(src)}]"
+        lines.append(f"**{key.capitalize()} – {f['title']}:** {v['value']} {cite}")
+    return [f"From the {f['title']} article's infobox, as of {f.get('fetched') or 'the last build'}:"] + [f"- {x}" for x in lines], src
+
+
+def _fetched(c: dict) -> str:
+    if c.get("fetched"):
+        return c["fetched"]
+    try:
+        from datetime import datetime
+        p = kb.kb_dir() / "wiki_chunks.jsonl"
+        return datetime.fromtimestamp(p.stat().st_mtime).strftime("%d %b %Y")
+    except OSError:
+        return "build date unknown"
+
+
 REG_SECTIONS = {"A": "General", "B": "Sporting", "C": "Technical", "D": "Financial (teams)", "E": "Financial (PU makers)",
                 "F": "Operational", "ISC": "International Sporting Code", "B2027": "2027 Sporting"}
 
@@ -255,7 +361,12 @@ def regulations_tool(query: str, section: str | None = None, k: int = 6) -> Tool
         text = " ".join(x["text"] for x in parts_of.get(key, [c]))
         src.append({"title": c["title"], "url": c["url"], "kind": "regulation", "snippet": text[:220]})
         lines.append(f"[{len(src)}] {c['title']} (page {c['page']}): {text[:3500]}")
-    return ToolResult("\n\n".join(lines), [], src)
+    md = ["What the FIA rulebook says:"]
+    for i, key in enumerate(list(shown)[:3], 1):
+        text = " ".join(x["text"] for x in parts_of.get(key, []))
+        title = src[i - 1]["title"]
+        md.append(f"- **{title}**: “{best_sentences(text, query, 4, 700)}” [{i}]")
+    return ToolResult("\n\n".join(lines), [B.text("\n".join(md))], src)
 
 
 def stewards_tool(query: str = "", year: int | None = None, driver: str | None = None, grand_prix: str | None = None,
@@ -281,8 +392,10 @@ def stewards_tool(query: str = "", year: int | None = None, driver: str | None =
     rows = pd.DataFrame([{"Season": d["year"], "Event": d["event"].replace(" Grand Prix", " GP"), "Session": d.get("session") or "",
                           "Car / driver": (f"{d['car']} {d.get('driver') or ''}" if d.get("car") else (d.get("competitor") or "")),
                           "Offence": (d.get("infringement") or d["title"])[:80], "Outcome": ", ".join(d.get("penalties") or [])} for d in decs])
+    md = ["Stewards' decisions found (official FIA documents):"] + [_decision_bullet(d, i) for i, d in enumerate(decs[:6], 1)]
     return ToolResult("\n\n".join(_decision_line(d, i + 1) for i, d in enumerate(decs)),
-                      [B.table(rows, "Stewards' decisions found", caption="Official FIA documents; open the sources for the full text.")],
+                      [B.text("\n".join(md)),
+                       B.table(rows, "Stewards' decisions found", caption="Official FIA documents; open the sources for the full text.")],
                       [_decision_source(d) for d in decs])
 
 
@@ -316,6 +429,20 @@ def precedent(d: dict, limit: int = 5) -> tuple[str, list[dict]]:
     return head, recent
 
 
+def _consistency(d: dict, cases: list[dict]) -> str:
+    """Is this outcome in line with comparable cases? Computed, not judged by a model."""
+    mine = set(d.get("penalties") or [])
+    if not cases or not mine:
+        return ""
+    same = [c for c in cases if set(c.get("penalties") or []) & mine]
+    other = [c for c in cases if c not in same]
+    if not other:
+        return f"This outcome ({', '.join(sorted(mine))}) matches every comparable case shown."
+    diff = "; ".join(f"{c['event'].replace(' Grand Prix', '')} {c['year']}: {', '.join(c.get('penalties') or [])}" for c in other[:3])
+    return (f"{len(same)} of {len(cases)} comparable cases shown ended the same way; the others differ ({diff}). "
+            "Their reasons show which circumstances changed the outcome.")
+
+
 def _rule_text(ref: str) -> dict | None:
     for _, c in kb.index().search(ref, k=5, kinds=["regulation"]):
         if str(c.get("ref", "")).startswith(ref.split(".")[0]) and ref in f"{c.get('ref')} {c['text']}":
@@ -343,7 +470,7 @@ TOPICS = {"people": ["people"], "teams": ["teams"], "business": ["business"], "c
           "seasons_and_races": ["seasons", "races"]}
 
 
-def knowledge_tool(query: str, topic: str | None = None, k: int = 6) -> ToolResult:
+def knowledge_tool(query: str, topic: str | None = None, k: int = 6, question: str = "") -> ToolResult:
     hits = kb.index().search(query, k=k, kinds=["wiki"], categories=TOPICS.get(topic or "", None))
     if not hits and topic:
         hits = kb.index().search(query, k=k, kinds=["wiki"])
@@ -352,8 +479,22 @@ def knowledge_tool(query: str, topic: str | None = None, k: int = 6) -> ToolResu
     lines, src = [], []
     for i, (_, c) in enumerate(hits, 1):
         lines.append(f"[{i}] {c['title']}: {c['text'][:1200]}")
-        src.append({"title": c["title"] + " (Wikipedia)", "url": c["url"], "kind": "article", "snippet": c["text"][:220]})
-    return ToolResult("\n\n".join(lines), [], src)
+        src.append({"title": f"{c['title']} (Wikipedia, fetched {_fetched(c)})", "url": c["url"], "kind": "article",
+                    "snippet": c["text"][:220]})
+    lead_i, lead = _best_sentence(hits[:4], query)
+    md = []
+    # Facts are looked up from the user's own words first, then the planner's search terms.
+    fact_lines, fact_src = _fact_answer(question, len(src)) if question else ([], [])
+    if not fact_lines:
+        fact_lines, fact_src = _fact_answer(query, len(src))
+    if fact_lines:
+        src += fact_src
+        md += fact_lines + [""]
+    md += [f"**Most relevant passage:** “{lead}” [{lead_i}]", "",
+          f"Related passages (Wikipedia, fetched {_fetched(hits[0][1])}; very recent edits may not yet be verified):"]
+    md += [f"- **{c['title']}**: {best_sentences(c['text'], query, 3, 520)} [{i}]" for i, (_, c) in enumerate(hits[:4], 1)]
+    facts_text = ("Current facts (Wikipedia infobox): " + " ".join(re.sub(r"\[\d+\]", "", x) for x in fact_lines) + "\n\n") if fact_lines else ""
+    return ToolResult(facts_text + "\n\n".join(lines), [B.text("\n".join(md))], src)
 
 
 # --------------------------------------------------------------------------- registry
@@ -381,6 +522,11 @@ TOOLS: list[Tool] = [
     Tool("driver_session", "One driver's session: grid to finish, points, strategy, pace rank, teammate comparison and (races) "
          "an exact split of where time was lost to the car ahead.",
          {"driver": S, **SESSION_PARAMS}, ["driver"], driver_session_tool, lambda a: f"Analysing {a.get('driver')}'s session"),
+    Tool("driver_comparison", "Compare two drivers in a session, written up by Pitwall: verdict, qualifying, who was ahead "
+         "and for how long, passes between them, clean-lap pace, strategy and pit stops, and (races) an exact split of the "
+         "final gap. In qualifying or practice it compares their fastest laps' telemetry.",
+         {"drivers": DRIVERS, **SESSION_PARAMS}, ["drivers"], driver_comparison_tool,
+         lambda a: "Comparing " + " vs ".join(a.get("drivers") or [])),
     Tool("team_comparison", "Compare two teams (or one team with its nearest rival) in a session: who finished ahead and why, "
          "with reasons ranked by time (strategy, qualifying, start, pace, pit crew, retirements, penalties).",
          {"teams": {"type": "ARRAY", "items": S}, **SESSION_PARAMS, "question": S}, ["teams"], team_comparison_tool,
@@ -420,9 +566,11 @@ TOOLS: list[Tool] = [
 BY_NAME = {t.name: t for t in TOOLS}
 
 
-def call(name: str, args: dict[str, Any]) -> ToolResult:
+def call(name: str, args: dict[str, Any], question: str = "") -> ToolResult:
     tool = BY_NAME.get(name)
     if tool is None:
         return ToolResult(f"Unknown tool {name}.")
     clean = {k: v for k, v in (args or {}).items() if k in tool.params and v not in (None, "", [])}
+    if question and "question" in inspect.signature(tool.fn).parameters and "question" not in clean:
+        clean["question"] = question                 # the user's own words, for tools that use them
     return tool.fn(**clean)

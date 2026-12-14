@@ -1,4 +1,4 @@
-import type { Block, Driver, GrandPrix, Meta, QueryContext, SessionInfo } from "./types";
+import type { Block, Driver, GrandPrix, Latest, Meta, NewsFeed, QueryContext, SessionInfo } from "./types";
 
 const KEY_STORAGE = "pitwall.accessKey";
 export const accessKey = {
@@ -25,6 +25,8 @@ async function getJSON<T>(url: string): Promise<T> {
 
 export const api = {
   meta: () => getJSON<Meta>("/api/meta"),
+  news: (days = 7) => getJSON<NewsFeed>(`/api/news?days=${days}`),
+  latest: () => getJSON<Latest>("/api/latest"),
   auth: () => getJSON<{ valid: boolean }>("/api/auth"),
   season: (year: number) => getJSON<{ year: number; grands_prix: GrandPrix[] }>(`/api/seasons/${year}`),
   session: (key: number) => getJSON<{ session: SessionInfo; drivers: Driver[] }>(`/api/sessions/${key}`),
@@ -52,6 +54,7 @@ export type ChatEvent =
   | { event: "answer"; markdown: string }
   | { event: "answer_delta"; text: string }
   | { event: "answer_reset" }
+  | { event: "plan"; understood: string | null; format: string }
   | { event: "done"; query: QueryContext };
 
 /** POST a question and receive the answer as a stream of server-sent events. */

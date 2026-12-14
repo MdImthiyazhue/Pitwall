@@ -1,12 +1,11 @@
-import clsx from "clsx";
-import { ArrowUp, Bot, Briefcase, Check, Cpu, Download, ExternalLink, FileText, Flag, Gauge, Gavel, Loader2, Square, Trophy, Wrench, X } from "lucide-react";
+import { ArrowUp, Briefcase, Download, ExternalLink, FileText, Flag, Gauge, Gavel, Square, Trophy, Wrench } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { Blocks, Suggestions, Text } from "../components/Blocks";
 import type { Shell } from "../components/Layout";
 import { downloadReport, streamChat } from "../lib/api";
 import { newId } from "../lib/conversations";
-import type { Block, ChatMessage, Conversation, QueryContext, Source, Step } from "../lib/types";
+import type { Block, ChatMessage, Conversation, QueryContext } from "../lib/types";
 
 const GROUPS = [
   { icon: Flag, title: "Race story", items: ["Who won the last race?", "Show the gaps to the leader in Monaco", "Penalties and safety cars in Baku"] },
@@ -22,7 +21,7 @@ function Welcome({ onAsk }: { onAsk: (q: string) => void }) {
     <div className="mx-auto max-w-4xl px-5 pt-14 pb-8 sm:pt-20">
       <div className="text-center">
         <div className="eyebrow">Post-race analysis · official timing data</div>
-        <h1 className="mt-3 font-display text-4xl sm:text-5xl font-bold text-white">Ask the pit wall</h1>
+        <h1 className="mt-3 font-display text-4xl sm:text-5xl font-bold text-white">Ask Pitwall</h1>
         <p className="mx-auto mt-3 max-w-xl text-muted">Results, tyre strategy, degradation, telemetry, pit stops and the championship, answered with charts from every session of the season.</p>
       </div>
       <div className="mt-10 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -41,26 +40,6 @@ function Welcome({ onAsk }: { onAsk: (q: string) => void }) {
   );
 }
 
-function Steps({ steps, open }: { steps: Step[]; open: boolean }) {
-  if (!steps.length) return null;
-  return (
-    <details open={open} className="group rounded-xl border border-line bg-card/50 px-3 py-2 text-[13px]">
-      <summary className="cursor-pointer select-none text-muted marker:text-faint">
-        {open ? "Working…" : `How I got this: ${steps.length} step${steps.length > 1 ? "s" : ""} on Pitwall's own data`}
-      </summary>
-      <ol className="mt-2 flex flex-col gap-1">
-        {steps.map((s) => (
-          <li key={s.id} className="flex items-center gap-2 text-ink/80">
-            {s.state === "running" ? <Loader2 className="size-3.5 animate-spin text-accent" /> : s.state === "done"
-              ? <Check className="size-3.5 text-ok" /> : <X className="size-3.5 text-warn" />}
-            {s.label}
-          </li>
-        ))}
-      </ol>
-    </details>
-  );
-}
-
 function Status({ text }: { text: string }) {
   return (
     <div className="flex items-center gap-3 text-sm text-muted">
@@ -68,10 +47,6 @@ function Status({ text }: { text: string }) {
       {text}
     </div>
   );
-}
-
-function sourcesOf(blocks: Block[]): Source[] | undefined {
-  return (blocks.find((b) => b.type === "sources") as Extract<Block, { type: "sources" }> | undefined)?.items;
 }
 
 const HUB_TAB: Record<string, string> = {
@@ -91,19 +66,10 @@ function Answer({ m, onAsk }: { m: Extract<ChatMessage, { role: "assistant" }>; 
   };
   const hubLink = ctx?.session ? `/race?session=${ctx.session.key}&year=${ctx.session.year}&tab=${HUB_TAB[ctx.intent] || "overview"}${ctx.drivers.length ? `&drivers=${ctx.drivers.join(",")}` : ""}` : null;
   return (
-    <div className="rounded-2xl border border-line bg-panel/80 p-4 sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <span className="grid size-7 place-items-center rounded-lg bg-accent/15"><Bot className="size-4 text-accent" /></span>
-        {ctx && <span className="rounded-full border border-line2 bg-card px-2.5 py-0.5 text-xs text-ink/90">{ctx.label}</span>}
-        {ctx && <span className="text-xs text-muted">{ctx.title}{ctx.drivers.length ? ` · ${ctx.drivers.join(" vs ")}` : ""}</span>}
-        <span className={clsx("ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]",
-          m.source === "ai" ? "bg-ai/15 text-ai" : "bg-white/5 text-muted")}>
-          {m.source === "ai" ? <><Bot className="size-3" />AI + Pitwall analysis</> : <><Cpu className="size-3" />Built-in engine</>}
-        </span>
-      </div>
-      {m.status && !m.done && <div className="mb-3"><Status text={m.status} /></div>}
-      {!!m.steps?.length && <div className="mb-3"><Steps steps={m.steps} open={!m.done} /></div>}
-      {m.answer && <div className="mb-4"><Text md={m.answer} sources={sourcesOf(m.blocks)} /></div>}
+    <div className="py-1">
+      {ctx?.session && <div className="mb-2 text-xs text-muted">{ctx.label}</div>}
+      {m.status && !m.done && !m.answer && <div className="mb-3"><Status text={m.status} /></div>}
+      {m.answer && <div className="mb-4 text-[15.5px]"><Text md={m.answer} /></div>}
       <Blocks blocks={m.blocks} onAsk={onAsk} />
       {m.done && (
         <div className="mt-4 flex flex-col gap-3 border-t border-line pt-3">
@@ -182,6 +148,7 @@ export default function Ask() {
         else if (e.event === "answer") patch((m) => ({ ...m, answer: e.markdown, status: null }));
         else if (e.event === "answer_delta") patch((m) => ({ ...m, answer: (m.answer ?? "") + e.text, status: null }));
         else if (e.event === "answer_reset") patch((m) => ({ ...m, answer: undefined }));
+        else if (e.event === "plan") patch((m) => ({ ...m, plan: { understood: e.understood, format: e.format }, status: "Preparing Pitwall's answer…" }));
         else if (e.event === "tool") patch((m) => {
           const steps = [...(m.steps ?? [])];
           const i = steps.findIndex((x) => x.id === e.id);

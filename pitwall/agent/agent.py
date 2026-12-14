@@ -1,11 +1,14 @@
-"""The agent: a language model that plans and writes, while Pitwall does the analysis and finds the facts.
+"""The agent: Pitwall does the work; a language model plans the lookups and writes the result up clearly.
 
-Event stream (same shape as the built-in engine, plus "tool", "answer" and a sources block):
-  {"event": "tool", "id", "label", "state": "running"|"done"|"error"}
-  {"event": "block", "block"}     charts and tables exactly as the analyses computed them
-  {"event": "answer", "markdown"} the written answer, with [n] citations
-  {"event": "block", "block": {"type": "sources", ...}}
-  {"event": "suggestions", "items"} and {"event": "done", "query"}
+  1. plan     the model reads the question and chooses Pitwall's analyses / searches (one round, in parallel)
+  2. compute  Pitwall runs them: timing analyses, tyre models, rulebook, stewards' decisions, facts
+  3. write    the model writes a clear answer using ONLY Pitwall's results (streamed to the user)
+  4. verify   Pitwall checks every number in the written answer against its own results; sentences with a
+              number it did not produce are removed, and if too much fails the answer falls back to
+              Pitwall's own text
+
+Event stream: status, tool (progress), answer_delta / answer (the text), block (charts, optional extras,
+sources), suggestions, done.
 """
 from __future__ import annotations
 
@@ -14,50 +17,53 @@ import logging
 import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from queue import Queue
 from threading import Thread
-from datetime import datetime, timezone
 
+from .. import present
 from ..config import SETTINGS
 from ..knowledge import index as kb
 from . import llm, tools
 
 log = logging.getLogger(__name__)
-MAX_STEPS = 8
 
-SYSTEM = """You are Pitwall, a Formula 1 analyst for fans, journalists and team staff. Today is {today}. The default
-season is {season}. You work through tools that run Pitwall's own analyses on official timing data and search its
-knowledge base (FIA rulebook, stewards' decisions 2021-2026, Wikipedia articles on people, teams and business).
+PLAN = """You plan lookups for Pitwall, a Formula 1 analysis application. Today is {today}; default season {season}.
+Read the question and call the Pitwall tools that answer it. Call ALL the tools you need in this single step
+(they run in parallel). Do not write an answer: Pitwall computes it and it is written up afterwards.
 
-Rules:
-1. Every number, result, rule, decision or fact in your answer must come from a tool result in this conversation.
-   Do not answer from memory. If the tools cannot answer, say what is missing.
-2. Choose tools yourself. Request every tool you will need in the same step (they run in parallel); aim to answer
-   after one or two rounds of tool calls.
-   Resolve vague references ("the last race", "his teammate") with the conversation context and the calendar tool.
-3. Cite sources inline with the bracketed numbers given in tool results, e.g. "... a 5-second penalty [3]".
-   Analysis results are sources too.
-4. Stewards' decisions: first establish what happened (session_incidents, race_analysis or telemetry), then the rule
-   (search_regulations, with article numbers), then precedent (search_stewards_decisions for similar offences in
-   other races). Explain the stewards' stated reasoning. If a decision was debated or looks inconsistent with
-   precedent, say so neutrally, give the strongest case on each side, and separate facts from interpretation.
-   The stewards judge each case on its circumstances, so similar-looking incidents can get different outcomes.
-   Mention any right of review or appeal found and its outcome. Answer every part of the question: if asked
-   whether a decision was fair, harsh or consistent, compare it explicitly with the precedent cases in the tool
-   results (cite them), say whether it matches how similar cases were judged, and note any difference in
-   circumstances that explains a different outcome. Never attribute opinions to unnamed people
-   ("fans", "purists", "critics"); if the sources show no challenge to a decision, say so.
-5. Regulations: quote or paraphrase the clause, give its article number and say which edition (2026 issue, or 2027).
-6. People and business: use search_f1_knowledge; say when information may be out of date (articles are snapshots).
-7. Charts and tables from tools are shown to the user automatically; refer to them, do not repeat every number.
-8. Write clear Markdown. Lead with the direct answer in one or two sentences, then the evidence. Keep it under about
-   300 words unless the user asks for a full report. Use the user's language.
-9. End with a line "FOLLOW-UPS:" followed by three short follow-up questions separated by " | ".
+- results / who won / what happened -> session_results
+- one driver's race, "how did X do / win / recover" -> driver_session (add session_results for context)
+- driver vs driver, "how did X beat Y" -> driver_comparison
+- team vs team or how a team did -> team_comparison
+- why a driver lost time, strategy right or wrong -> tyre_strategy_analysis(strategy_cost) and driver_comparison
+- penalties, incidents, stewards, was it fair -> session_incidents with the driver (adds rule and precedent)
+- how offences are judged in general -> search_stewards_decisions
+- rules -> search_regulations; people, teams, business, ownership, history -> search_f1_knowledge
+- telemetry, braking, where faster -> telemetry_comparison; tyre wear -> tyre_strategy_analysis(degradation)
+- championship, seasons -> season_analysis
+If the message is small talk or not about F1, call no tools.
 
-Season calendar (finished sessions, use it to resolve "the last race" etc. without calling the calendar tool):
-{calendar}
-
+Season calendar: {calendar}
 Conversation context: {context}"""
+
+WRITE = """You are Pitwall's writer. Write the answer to the user's question for an F1 fan, clearly and naturally, like a
+knowledgeable journalist. Use ONLY the facts and numbers in "Pitwall's results" below: they are the only source
+of truth. Never add facts, numbers, names or dates that are not in the results. If the results do not answer the
+question, say so plainly.
+
+Style:
+- Start with the direct answer in one or two sentences.
+- Then explain the main reasons in short paragraphs or 3-5 bullets. Plain English: explain jargon briefly.
+- Prefer the few numbers that matter (positions, gaps, penalties, laps); do not list every statistic.
+- No mention of tools, models, "the results", "the data" or citations. About {words} words.
+- For stewards' decisions give what happened, the rule, the stewards' reasoning, and how similar cases were
+  judged; if asked whether it was fair, compare with those cases.
+
+After the answer, add exactly these two lines:
+CHART: the id of the one chart that best supports the answer (e.g. b4), several ids separated by commas if the
+user asked to see charts, or "none" for a simple fact
+FOLLOW-UPS: three short follow-up questions separated by " | \""""
 
 
 def _context_note(ctx: dict | None) -> str:
@@ -88,121 +94,199 @@ def _calendar_note(year: int) -> str:
         from ..data import catalog
         gps = catalog.grands_prix(year)
     except Exception:  # noqa: BLE001
-        return "unavailable (use the calendar tool)."
+        return "unavailable."
     if not gps:
         return f"no finished {year} sessions yet."
     lines = [f"R{g['round']} {g['gp']} ({g['location']}, {g['date'][:10]})" for g in gps]
     return f"{year}: " + "; ".join(lines) + f". Latest: {gps[-1]['gp']} (round {gps[-1]['round']})."
 
 
+# --------------------------------------------------------------------------- verification
+# Any number not glued to a preceding letter (so "22nd" and "5s" are checked, "B1.8.6" and "MCL40" are not)
+_NUM = re.compile(r"(?<![\w.:])(\d+(?:[.,:]\d+)*)")
+
+
+def _numbers(text: str) -> list[str]:
+    return [m.group(1).rstrip(".,") for m in _NUM.finditer(text)]
+
+
+def _as_float(tok: str) -> float | None:
+    t = tok.replace(",", "")
+    if ":" in t:                                     # lap time 1:29.481 -> seconds
+        try:
+            m, s = t.split(":", 1)
+            return int(m) * 60 + float(s)
+        except ValueError:
+            return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def verify(answer: str, evidence: str) -> tuple[str, int, int]:
+    """Drop sentences that contain a number Pitwall did not produce. Returns (text, kept, dropped)."""
+    ev_tokens = set(_numbers(evidence))
+    ev_vals = [v for v in (_as_float(t) for t in ev_tokens) if v is not None]
+
+    def known(tok: str) -> bool:
+        if tok in ev_tokens:
+            return True
+        v = _as_float(tok)
+        if v is None:
+            return False
+        tol = max(0.051, abs(v) * 0.005)               # allow rounding (3.857 -> 3.9)
+        return any(abs(v - e) <= tol for e in ev_vals)
+
+    kept, dropped, out_lines = 0, 0, []
+    for line in answer.split("\n"):
+        sents = re.split(r"(?<=[.!?])\s+(?=[A-Z*\"“(])", line)
+        good = []
+        for s in sents:
+            if all(known(t) for t in _numbers(s)):
+                good.append(s)
+                kept += 1 if s.strip() else 0
+            else:
+                dropped += 1
+        if good:
+            out_lines.append(" ".join(good))
+        elif not line.strip():
+            out_lines.append("")
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(ln for ln in out_lines if ln.strip() not in ("-", "*"))).strip()
+    return text, kept, dropped
+
+
+def _evidence(items: dict[str, dict], summaries: list[str]) -> str:
+    parts = list(summaries)
+    for b in items.values():
+        parts.append(json.dumps(b.get("markdown") or b.get("items") or b.get("rows") or b.get("entries") or "",
+                                ensure_ascii=False, default=str))
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- the loop
 def answer(message: str, context: dict | None = None, history: list[dict] | None = None) -> Iterator[dict]:
     year = int((context or {}).get("year") or SETTINGS.default_year)
-    system = SYSTEM.format(today=datetime.now(timezone.utc).strftime("%d %B %Y"), season=SETTINGS.default_year,
-                           context=_context_note(context), calendar=_calendar_note(year))
-    contents = []
+    today = datetime.now(timezone.utc).strftime("%d %B %Y")
+    hist = []
     for h in (history or [])[-6:]:
-        text = str(h.get("content") or "")[:2000]
+        text = str(h.get("content") or "")[:1500]
         if text:
-            contents.append({"role": "user" if h.get("role") == "user" else "model", "parts": [{"text": text}]})
-    contents.append({"role": "user", "parts": [{"text": message[:2000]}]})
-    declarations = [{"functionDeclarations": [t.schema() for t in tools.TOOLS]}]
+            hist.append({"role": "user" if h.get("role") == "user" else "model", "parts": [{"text": text}]})
+
+    # 1. plan
+    yield {"event": "status", "text": "Looking it up…"}
+    plan_system = PLAN.format(today=today, season=SETTINGS.default_year, context=_context_note(context),
+                              calendar=_calendar_note(year))
+    content = llm.generate(hist + [{"role": "user", "parts": [{"text": message[:2000]}]}], plan_system,
+                           [{"functionDeclarations": [t.schema() for t in tools.TOOLS]}])
+    calls = [p["functionCall"] for p in content["parts"] if "functionCall" in p][:5]
+
+    # 2. compute
+    items: dict[str, dict] = {}
     sources: list[dict] = []
-    used_tools: dict[str, int] = {}
+    summaries: list[str] = []
     last_ref, last_args = None, {}
-    final = ""
-    for step in range(MAX_STEPS):
-        yield {"event": "status", "text": "Planning…" if step == 0 else "Reading the results…"}
-        # Stream the model in a worker thread so answer text reaches the user as it is written.
-        q: Queue = Queue()
-        last = step == MAX_STEPS - 1
-        worker = Thread(target=_generate_into, args=(q, contents, system, declarations, not last), daemon=True)
-        worker.start()
-        content, streamed = None, ""
-        while True:
-            kind, value = q.get()
-            if kind == "text":
-                streamed += value
-                if "FOLLOW-UP" not in streamed.upper():
-                    yield {"event": "answer_delta", "text": value}
-            elif kind == "error":
-                raise value
-            else:
-                content = value
-                break
-        contents.append(content)
-        calls = [p["functionCall"] for p in content["parts"] if "functionCall" in p]
-        if calls and streamed:
-            yield {"event": "answer_reset"}         # text written before deciding to call tools is not the answer
-        text = "".join(p.get("text", "") for p in content["parts"] if not p.get("thought"))
-        if not calls:
-            final = text.strip()
-            break
-        batch = calls[:5]
-        for call in batch:
-            used_tools[call.get("name", "")] = used_tools.get(call.get("name", ""), 0) + 1
+    if calls:
         labels = []
-        for n, call in enumerate(batch):
+        for n, call in enumerate(calls):
             tool = tools.BY_NAME.get(call.get("name", ""))
             labels.append(tool.label(call.get("args") or {}) if tool else call.get("name", ""))
-            yield {"event": "tool", "id": f"{step}-{n}", "label": labels[-1], "state": "running"}
-        with ThreadPoolExecutor(max_workers=len(batch) or 1) as pool:
-            results = list(pool.map(lambda c: _run_tool(c) if used_tools.get(c.get("name", ""), 0) <= 3 else
-                                    (tools.ToolResult("Search limit reached for this tool: answer now from the results you "
-                                                      "already have, and say what could not be found."), "done"), batch))
-        responses = []
-        for n, (call, (res, state)) in enumerate(zip(batch, results)):
-            name, args = call.get("name", ""), call.get("args") or {}
-            # Each tool numbers its own sources from 1; shift them so numbers are unique in the conversation.
-            offset = len(sources)
-            summary = re.sub(r"\[(\d+)\]", lambda m: f"[{int(m.group(1)) + offset}]", res.summary)
-            if res.sources and not re.search(r"\[\d+\]", res.summary):
-                summary = f"(Cite this result as [{offset + 1}].)\n" + summary
+            yield {"event": "tool", "id": str(n), "label": labels[-1], "state": "running"}
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            results = list(pool.map(lambda c: _run_tool(c, message), calls))
+        for n, (call, (res, state)) in enumerate(zip(calls, results)):
             sources += res.sources
+            ids = []
             for b in res.blocks:
-                yield {"event": "block", "block": b}
+                bid = f"b{len(items) + 1}"
+                items[bid] = {**b, "origin": labels[n]}
+                ids.append(f"{bid} = {_describe(b)}")
+            summaries.append(f"### {labels[n]}" + (f" ({res.session.label})" if res.session is not None else "")
+                             + "\n" + re.sub(r"\[\d+\]", "", res.summary)[:3500] + ("\nItems: " + "; ".join(ids) if ids else ""))
             if res.session is not None:
-                last_ref, last_args = res.session, args
-            yield {"event": "tool", "id": f"{step}-{n}", "label": labels[n], "state": state}
-            resp = {"functionResponse": {"name": name, "response": {"result": summary}}}
-            if call.get("id"):
-                resp["functionResponse"]["id"] = call["id"]
-            responses.append(resp)
-        contents.append({"role": "user", "parts": responses})
+                last_ref, last_args = res.session, call.get("args") or {}
+            yield {"event": "tool", "id": str(n), "label": labels[n], "state": state}
+
+    # 3. write (streamed)
+    yield {"event": "status", "text": "Writing the answer…"}
+    words = 350 if present.guess_format(message) == "full_report" else 170
+    results_text = "\n\n".join(summaries) if summaries else "(nothing: the question is not about F1 data, or Pitwall has nothing on it)"
+    write_contents = hist + [{"role": "user", "parts": [{"text": f"Question: {message[:2000]}\n\nPitwall's results:\n{results_text}"}]}]
+    q: Queue = Queue()
+    Thread(target=_write_into, args=(q, write_contents, WRITE.format(words=words)), daemon=True).start()
+    streamed, sent = "", 0
+    while True:
+        kind, value = q.get()
+        if kind == "text":
+            streamed += value
+            visible = re.split(r"\n\s*(?:CHART|FOLLOW-?UPS?)\s*:", streamed, maxsplit=1, flags=re.I)[0]
+            # hold back a short tail so a "CHART:" line is never shown half-written
+            safe = len(visible) if len(visible) < len(streamed) else max(sent, len(visible) - 12)
+            if safe > sent:
+                yield {"event": "answer_delta", "text": visible[sent:safe]}
+                sent = safe
+        elif kind == "error":
+            raise value
+        else:
+            final = "".join(p.get("text", "") for p in value["parts"] if not p.get("thought")) or streamed
+            break
+
+    # 4. verify
+    body, chart_ids, follow = _split_tail(final)
+    if summaries:
+        text, kept, dropped = verify(body, _evidence(items, summaries))
+        if kept == 0 or dropped >= kept:
+            log.info("written answer failed verification (%s kept, %s dropped); using Pitwall's text", kept, dropped)
+            text = "\n\n".join(b["markdown"] for b in items.values() if b["type"] == "text") or text
     else:
-        final = final or "I ran out of steps before finishing. Here is what the analyses found above."
-    body, follow = _split_follow_ups(final)
-    yield {"event": "answer", "markdown": body or "I couldn't produce an answer."}
-    used = sorted({int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", body) for n in re.split(r"\s*,\s*", group)})
+        text = body
+    yield {"event": "answer", "markdown": text}
+
+    # The chart that supports the answer is shown; everything else Pitwall produced is one click away.
+    shown = [i for i in chart_ids if i in items and items[i]["type"] in ("chart", "table")]
+    if not shown and not chart_ids and present.guess_format(message) in ("comparison", "visual"):
+        shown = [i for i, b in items.items() if b["type"] == "chart"][:1]
+    for i in shown:
+        yield {"event": "block", "block": {**items[i], "optional": False}}
+    for i, b in items.items():
+        if i not in shown and b["type"] in ("chart", "table", "kpis", "podium", "text"):
+            yield {"event": "block", "block": {**b, "optional": True}}
     if sources:
-        yield {"event": "block", "block": {"type": "sources", "items": [
-            {**s, "n": i + 1, "cited": (i + 1) in used} for i, s in enumerate(sources)]}}
+        yield {"event": "block", "block": {"type": "sources", "items": [{**s, "n": i + 1, "cited": True} for i, s in enumerate(sources)]}}
     if follow:
         yield {"event": "suggestions", "items": follow}
     yield {"event": "done", "query": _query(last_ref, last_args, context)}
 
 
-def _generate_into(q: Queue, contents, system, declarations, allow_tools: bool = True) -> None:
+def _describe(b: dict) -> str:
+    if b["type"] in ("chart", "table"):
+        return f"{b['type']} '{b.get('title') or ''}'"
+    return "written detail" if b["type"] == "text" else b["type"]
+
+
+def _write_into(q: Queue, contents, system) -> None:
     try:
-        q.put(("content", llm.generate(contents, system, declarations, on_text=lambda t: q.put(("text", t)),
-                                       allow_tools=allow_tools)))
-    except Exception as exc:  # noqa: BLE001 - re-raised in the agent loop
+        q.put(("content", llm.generate(contents, system, [], on_text=lambda t: q.put(("text", t)), temperature=0.4)))
+    except Exception as exc:  # noqa: BLE001 - re-raised in the loop
         q.put(("error", exc))
 
 
-def _run_tool(call: dict) -> tuple[tools.ToolResult, str]:
+def _split_tail(text: str) -> tuple[str, list[str], list[str]]:
+    chart = re.search(r"^\s*\**CHART\**\s*:\s*(.+)$", text, re.I | re.M)
+    follow = re.search(r"^\s*\**FOLLOW-?UPS?\**\s*:\s*(.+)$", text, re.I | re.M)
+    cut = min([m.start() for m in (chart, follow) if m] or [len(text)])
+    ids = re.findall(r"b\d+", chart.group(1)) if chart else []
+    items = [x.strip(" -*•") for x in re.split(r"\s*\|\s*", follow.group(1))] if follow else []
+    return text[:cut].strip(), ids, [x for x in items if x][:3]
+
+
+def _run_tool(call: dict, question: str = "") -> tuple[tools.ToolResult, str]:
     try:
-        return tools.call(call.get("name", ""), call.get("args") or {}), "done"
-    except Exception as exc:  # noqa: BLE001 - tell the model; it can try something else
+        return tools.call(call.get("name", ""), call.get("args") or {}, question), "done"
+    except Exception as exc:  # noqa: BLE001
         log.info("tool %s failed: %s", call.get("name"), exc)
         return tools.ToolResult(f"Error: {exc}"), "error"
-
-
-def _split_follow_ups(text: str) -> tuple[str, list[str]]:
-    m = re.search(r"\n\s*\**FOLLOW-?UPS?:?\**\s*(.+)$", text, re.I | re.S)
-    if not m:
-        return text, []
-    items = [x.strip(" -*•\n") for x in re.split(r"\s*\|\s*|\n", m.group(1)) if x.strip(" -*•\n")]
-    return text[: m.start()].rstrip(), items[:4]
 
 
 def _query(ref, args: dict, prev: dict | None) -> dict | None:
@@ -218,6 +302,3 @@ def knowledge_ready() -> bool:
         return kb.index().n > 0
     except Exception:  # noqa: BLE001
         return False
-
-
-_ = json

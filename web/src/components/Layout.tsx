@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { BarChart3, Flag, KeyRound, Menu, MessageSquarePlus, MessagesSquare, Trash2, Trophy, X } from "lucide-react";
+import { Flag, Menu, MessageSquarePlus, MessagesSquare, Newspaper, Trash2, Trophy, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { accessKey, api } from "../lib/api";
@@ -7,7 +7,7 @@ import { useConversations } from "../lib/conversations";
 import type { Meta } from "../lib/types";
 import { Logo } from "./Logo";
 
-export type Shell = ReturnType<typeof useConversations> & { meta: Meta | null; refreshMeta: () => void };
+export type Shell = ReturnType<typeof useConversations> & { meta: Meta | null; refreshMeta: () => void; openAccess: () => void };
 
 function AccessDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [value, setValue] = useState(accessKey.get());
@@ -72,12 +72,13 @@ export function Layout() {
         <button className="lg:hidden text-muted" onClick={() => setOpen(false)} aria-label="Close menu"><X className="size-5" /></button>
       </div>
       <div className="px-3">
-        <button onClick={() => nav("/", { state: { fresh: Date.now() } })}
+        <button onClick={() => nav("/ask", { state: { fresh: Date.now() } })}
           className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border border-line2 bg-card py-2.5 text-sm font-medium hover:border-accent/60">
           <MessageSquarePlus className="size-4 text-accent" /> New question
         </button>
         <nav className="flex flex-col gap-0.5">
-          {link("/", MessagesSquare, "Ask the pit wall")}
+          {link("/", Newspaper, "Home")}
+          {link("/ask", MessagesSquare, "Ask Pitwall")}
           {link("/race", Flag, "Race hub")}
           {link("/season", Trophy, "Season")}
         </nav>
@@ -97,25 +98,10 @@ export function Layout() {
           </div>
         ))}
       </div>
-      <div className="border-t border-line px-4 py-3 text-xs text-muted">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5"><BarChart3 className="size-3.5" /> Built-in engine · unlimited</span>
-        </div>
-        <div className="mt-1 text-faint">
-          Knowledge: {meta?.knowledge ? `${meta.knowledge.by_kind.regulation ?? 0} rule clauses · ${meta.knowledge.decisions} stewards' docs · ${meta.knowledge.by_kind.wiki ?? 0} articles` : "–"}
-        </div>
-        <div className="mt-1.5 flex items-center justify-between">
-          <span className={clsx("inline-flex items-center gap-1.5", meta?.ai.enabled ? "text-ai" : "text-faint")}>
-            ● AI {meta?.ai.enabled ? (meta.ai.unlimited ? "· unlimited" : `· ${meta.ai.remaining ?? 0}/h left`) : "· off"}
-          </span>
-          <button onClick={() => setDialog(true)} className="inline-flex items-center gap-1 text-muted hover:text-white"><KeyRound className="size-3.5" />Access</button>
-        </div>
-        <p className="mt-2 text-[11px] leading-snug text-faint">Official F1 timing via OpenF1. Unofficial; not associated with Formula 1.</p>
-      </div>
     </aside>
   );
 
-  const shell: Shell = { ...convs, meta, refreshMeta };
+  const shell: Shell = { ...convs, meta, refreshMeta, openAccess: () => setDialog(true) };
   return (
     <div className="flex h-full">
       <div className="hidden lg:block">{sidebar}</div>

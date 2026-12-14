@@ -1,5 +1,6 @@
 import clsx from "clsx";
-import { AlertTriangle, BookOpen, ExternalLink, FileText, Gavel, Info, LineChart, OctagonAlert, Sparkles } from "lucide-react";
+import { AlertTriangle, BarChart3, BookOpen, ExternalLink, FileText, Gavel, Info, LineChart, OctagonAlert, Plus, Sparkles, Table2 } from "lucide-react";
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Block, Source } from "../lib/types";
@@ -53,9 +54,9 @@ const KIND_LABEL: Record<string, string> = { regulation: "FIA regulation", stewa
 export function Sources({ items }: { items: Source[] }) {
   const shown = items.some((s) => s.cited) ? [...items].sort((a, b) => Number(!!b.cited) - Number(!!a.cited)) : items;
   return (
-    <section id="sources" className="rounded-2xl border border-line bg-card/60 p-4">
-      <div className="eyebrow mb-2">Sources</div>
-      <ol className="flex flex-col gap-1.5">
+    <details id="sources" className="rounded-xl border border-line bg-card/40 px-3 py-2">
+      <summary className="cursor-pointer select-none text-xs text-muted">Sources ({items.length})</summary>
+      <ol className="mt-2 flex flex-col gap-1.5">
         {shown.map((s) => {
           const Icon = KIND_ICON[s.kind] ?? FileText;
           const inner = (
@@ -78,7 +79,7 @@ export function Sources({ items }: { items: Source[] }) {
           );
         })}
       </ol>
-    </section>
+    </details>
   );
 }
 
@@ -162,9 +163,9 @@ export function Suggestions({ items, onPick }: { items: string[]; onPick?: (q: s
   );
 }
 
-export function BlockView({ block, onAsk }: { block: Block; onAsk?: (q: string) => void }) {
+export function BlockView({ block, onAsk, sources }: { block: Block; onAsk?: (q: string) => void; sources?: Source[] }) {
   switch (block.type) {
-    case "text": return <Text md={block.markdown} />;
+    case "text": return <Card><Text md={block.markdown} sources={sources} /></Card>;
     case "notice": return <Notice level={block.level} md={block.markdown} />;
     case "kpis": return <Kpis items={block.items} />;
     case "podium": return <Podium entries={block.entries} />;
@@ -176,12 +177,41 @@ export function BlockView({ block, onAsk }: { block: Block; onAsk?: (q: string) 
   }
 }
 
+function label(b: Block): string {
+  if (b.type === "chart" || b.type === "table") return b.title || (b.type === "chart" ? "Chart" : "Table");
+  if (b.type === "text") return (b.markdown.match(/\*\*([^*]{3,60})\*\*/)?.[1] ?? "More detail").replace(/:$/, "");
+  if (b.type === "kpis") return "Key figures";
+  return b.type;
+}
+
+/** Shown blocks in order; optional ones (not needed for this question) as one-click options. */
 export function Blocks({ blocks, onAsk }: { blocks: Block[]; onAsk?: (q: string) => void }) {
-  // Text blocks may carry [n] citations to a sources block in the same answer.
   const sources = (blocks.find((b) => b.type === "sources") as Extract<Block, { type: "sources" }> | undefined)?.items;
+  const [opened, setOpened] = useState<number[]>([]);
+  const shown = blocks.map((b, i) => [b, i] as const).filter(([b, i]) => !b.optional || opened.includes(i));
+  const offers = blocks.map((b, i) => [b, i] as const).filter(([b, i]) => b.optional && !opened.includes(i));
+  const body = shown.filter(([b]) => b.type !== "sources");
+  const src = shown.filter(([b]) => b.type === "sources");
   return (
     <div className="flex flex-col gap-3.5">
-      {blocks.map((b, i) => b.type === "text" && sources ? <Text key={i} md={b.markdown} sources={sources} /> : <BlockView key={i} block={b} onAsk={onAsk} />)}
+      {body.map(([b, i]) => <BlockView key={i} block={b} onAsk={onAsk} sources={sources} />)}
+      {offers.length > 0 && (
+        <div className="rounded-xl border border-dashed border-line2 px-3 py-2.5">
+          <div className="mb-1.5 text-xs text-muted">Explore more</div>
+          <div className="flex flex-wrap gap-1.5">
+            {offers.map(([b, i]) => {
+              const Icon = b.type === "chart" ? BarChart3 : b.type === "table" ? Table2 : Plus;
+              return (
+                <button key={i} type="button" onClick={() => setOpened((o) => [...o, i])}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line2 bg-card px-2.5 py-1 text-[12.5px] text-ink/85 hover:border-accent/60 hover:text-white">
+                  <Icon className="size-3.5 text-accent/80" />{label(b)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {src.map(([b, i]) => <BlockView key={i} block={b} onAsk={onAsk} />)}
     </div>
   );
 }

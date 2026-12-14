@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from . import fetch
 
@@ -14,7 +15,13 @@ SKIP_SECTIONS = {"references", "external links", "see also", "notes", "further r
 def _api(**params) -> dict:
     params = {"format": "json", "formatversion": "2", **params}
     raw = fetch.get(API, params=params, suffix=".json")
-    return json.loads(raw.decode("utf-8"))
+    data = json.loads(raw.decode("utf-8"))
+    key = API + "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    try:                                         # when this response was actually downloaded
+        data["_fetched"] = time.strftime("%d %b %Y", time.localtime(fetch.cache_path(key, ".json").stat().st_mtime))
+    except OSError:
+        data["_fetched"] = time.strftime("%d %b %Y")
+    return data
 
 
 def article(title: str) -> dict | None:
@@ -25,7 +32,7 @@ def article(title: str) -> dict | None:
         return None
     p = pages[0]
     return {"title": p["title"], "url": p.get("fullurl", f"https://en.wikipedia.org/wiki/{p['title'].replace(' ', '_')}"),
-            "text": p["extract"]}
+            "text": p["extract"], "fetched": d.get("_fetched")}
 
 
 def search_title(query: str) -> str | None:
@@ -72,3 +79,10 @@ def sections(text: str) -> list[tuple[str, str]]:
             buf.append(line)
     flush()
     return out
+
+
+def infobox_fields(title: str) -> dict:
+    """The article's infobox as cleaned fields with their references (see facts.py)."""
+    from .facts import infobox
+    d = _api(action="parse", page=title, prop="wikitext", section="0", redirects="1")
+    return infobox((d.get("parse") or {}).get("wikitext", "")), d.get("_fetched")

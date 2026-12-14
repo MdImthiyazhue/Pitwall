@@ -1,4 +1,6 @@
-export type Block =
+export type Block = BlockBody & { optional?: boolean; origin?: string };
+
+export type BlockBody =
   | { type: "text"; markdown: string }
   | { type: "notice"; level: "info" | "warning" | "error"; markdown: string }
   | { type: "kpis"; items: { label: string; value: string; hint?: string | null }[] }
@@ -35,7 +37,7 @@ export type ChatMessage =
   | {
       id: string; role: "assistant"; blocks: Block[]; status?: string | null; context?: AnswerContext | null;
       source?: "engine" | "ai"; suggestions?: string[]; done: boolean; question: string;
-      answer?: string; steps?: Step[];
+      answer?: string; steps?: Step[]; plan?: { understood: string | null; format: string } | null;
     };
 
 export type Conversation = { id: string; title: string; updated: number; messages: ChatMessage[]; context: QueryContext };
@@ -45,3 +47,10 @@ export type Meta = {
   ai: { enabled: boolean; model: string | null; unlimited: boolean; remaining: number | null }; examples: string[];
   knowledge: { chunks: number; by_kind: Record<string, number>; decisions: number };
 };
+
+export type Story = {
+  source: string; title: string; url: string; summary: string; image: string | null; published: string;
+  sources: string[]; also: { source: string; url: string; title: string }[]; breaking: boolean; age_hours: number;
+};
+export type NewsFeed = { updated: string; sources: string[]; breaking: Story[]; days: { date: string; stories: Story[] }[] };
+export type Latest = { session: SessionInfo | null; podium: { position: number; code: string; name: string; team: string; colour: string }[] };

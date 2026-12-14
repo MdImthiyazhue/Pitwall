@@ -20,8 +20,23 @@ _locks_guard = threading.Lock()
 
 @functools.lru_cache(maxsize=8)
 def _compute(year: int, rnd: int):
+    """The race's tyre and strategy model, cached on disk: computing it takes seconds, loading it milliseconds."""
+    import pickle
     from tyredeg.analysis import analyse
-    return analyse(year, rnd, sensitivity=False)
+    from ..config import SETTINGS
+    path = SETTINGS.data_dir / "models" / f"race_{year}_{rnd:02d}_v1.pkl"
+    if path.exists():
+        try:
+            return pickle.loads(path.read_bytes())
+        except Exception:  # noqa: BLE001 - stale or incompatible: recompute
+            pass
+    a = analyse(year, rnd, sensitivity=False)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(pickle.dumps(a))
+    except Exception:  # noqa: BLE001
+        pass
+    return a
 
 
 def _analysis(year: int, rnd: int):

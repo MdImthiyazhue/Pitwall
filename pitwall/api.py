@@ -136,6 +136,26 @@ def auth(request: Request):
     return {"valid": has_access(request)}
 
 
+# --------------------------------------------------------------------------- news
+@app.get("/api/news")
+def news_feed(days: int = 7):
+    from . import news
+    return news.feed(max(1, min(days, 30)))
+
+
+@app.get("/api/latest")
+def latest():
+    """The latest race's podium for the home page."""
+    try:
+        ref = catalog.latest_race(SETTINGS.default_year)
+        ses = load(ref.key)
+        r = ses.results.head(3)
+        return {"session": ref.to_dict(), "podium": [{"position": int(x.position), "code": x.code, "name": x.name, "team": x.team,
+                                                      "colour": x.colour} for x in r.itertuples()]}
+    except Exception as exc:  # noqa: BLE001
+        return {"session": None, "podium": [], "error": str(exc)}
+
+
 # --------------------------------------------------------------------------- catalogue
 def _safe(fn, *args, **kw):
     try:
@@ -333,4 +353,5 @@ if SETTINGS.web_dir.exists():
         f = SETTINGS.web_dir / path
         if path and f.is_file() and SETTINGS.web_dir in f.resolve().parents:
             return FileResponse(f)
-        return FileResponse(SETTINGS.web_dir / "index.html")
+        # index.html must never be cached: after a deploy it points at new, differently named chunks.
+        return FileResponse(SETTINGS.web_dir / "index.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
