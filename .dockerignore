@@ -16,3 +16,4 @@ cache/fastf1_http_cache.sqlite
 .env
 .env.*
 .ruff_cache
+docs

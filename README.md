@@ -5,6 +5,10 @@ the official timing data.**
 
 [![tests](https://github.com/MdImthiyazhue/Pitwall/actions/workflows/tests.yml/badge.svg)](https://github.com/MdImthiyazhue/Pitwall/actions/workflows/tests.yml)
 
+**Project overview:** [slides as PDF](docs/Pitwall.pdf) · [PowerPoint](docs/Pitwall.pptx)
+
+![Pitwall answering why Norris was penalised in Abu Dhabi and whether it was fair](docs/images/answer.png)
+
 Pitwall is a post-race analysis app for fans, content creators and anyone who wants the debrief a strategy engineer
 gives on Sunday night:
 
@@ -133,7 +137,7 @@ tyredeg/               tyre-degradation and strategy engine (docs/tyre-study.md)
 web/                   React, TypeScript, Tailwind, Plotly (Vite)
 tests/                 offline tests for all of it
 deploy/                Docker Compose, Caddy, server seeding, deployment guide
-docs/                  the tyre study: data, method, findings
+docs/                  the overview slides and the tyre study (data, method, findings)
 reports/               season study results the Season page reads
 legacy/                an earlier strategy prototype and the first Streamlit app; not used
 ```
