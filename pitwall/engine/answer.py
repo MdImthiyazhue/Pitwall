@@ -29,7 +29,9 @@ TITLES = {
     "fastest": "Fastest laps & speed", "race_control": "Race control", "weather": "Weather", "overtakes": "Overtakes",
     "quali": "Qualifying", "practice": "Practice", "telemetry": "Telemetry", "degradation": "Tyre degradation",
     "strategy_cost": "Strategy cost", "pit_losses": "Pit-stop losses", "confounders": "Fuel, traffic & conditions",
-    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "stewards": "Stewards & incidents", "rules": "Regulations", "knowledge": "F1 knowledge", "driver_race": "Driver's race", "driver_compare": "Driver comparison", "standings": "Championship", "teammates": "Teammate head-to-head",
+    "scorecard": "Strategy scorecard", "team_compare": "Team battle", "stewards": "Stewards & incidents", "rules": "Regulations",
+    "knowledge": "F1 knowledge", "driver_race": "Driver's race", "driver_compare": "Driver comparison",
+    "standings": "Championship", "teammates": "Teammate head-to-head",
     "driver_season": "Driver season", "tyre_season": "Tyre wear across the season", "report": "Race report",
 }
 TYRE_INTENTS = {"degradation", "strategy_cost", "pit_losses", "confounders", "scorecard"}
@@ -65,8 +67,6 @@ def resolve_session(q: Query):
                     return catalog.find(q.year, rnd, alt)
                 except LookupError:
                     continue
-        if rnd is None and q.intent not in SEASON_INTENTS:
-            raise
         raise
 
 
@@ -129,7 +129,8 @@ def report(q: Query, ref) -> list[dict]:
         try:
             out += fn()
         except Exception as exc:  # noqa: BLE001 - one failed section must not sink the report
-            out.append(B.notice(f"This section could not be built: {exc}", "warning"))
+            log.warning("report section %s failed: %s", title, exc)
+            out.append(B.notice(f"The section “{title}” could not be built for this race.", "warning"))
     return out
 
 

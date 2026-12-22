@@ -8,6 +8,7 @@ are limited per visitor and per day unless the request carries a valid X-Access-
 from __future__ import annotations
 
 import functools
+import hmac
 import json
 import logging
 import re
@@ -26,16 +27,19 @@ from pydantic import BaseModel, Field
 
 from . import __version__, report
 from . import blocks as B
+from .agent import agent, llm
 from .analysis import quali, race, season, telemetry, tyres
 from .config import SETTINGS
 from .data import catalog, freshness
 from .data.session import load
 from .data.store import DataUnavailable
-from .agent import agent, llm
-from .knowledge import index as kb
 from .engine import answer as engine
+from .knowledge import index as kb
+from .knowledge import refresh
 
 log = logging.getLogger("pitwall")
+
+
 def warm_up() -> None:
     """Prepare the latest race in the background so the first visitor gets an instant answer."""
     def run():
@@ -43,7 +47,7 @@ def warm_up() -> None:
             ref = catalog.latest_race(SETTINGS.default_year)
             ses = load(ref.key)
             _ = ses.laps, ses.results, ses.stints
-            tyres.analysis_for(ref)
+            tyres.scorecard(ref)                          # builds the race's tyre model on the way
             engine.nlu.roster(SETTINGS.default_year)
             log.info("warm-up done: %s", ref.label)
         except Exception as exc:  # noqa: BLE001 - offline or no data: the app still starts
@@ -54,7 +58,6 @@ def warm_up() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     warm_up()
-    from .knowledge import refresh
     refresh.start_background()
     yield
 
@@ -70,10 +73,19 @@ class Limiter:
     def __init__(self):
         self._lock = threading.Lock()
         self._hits: dict[str, deque] = defaultdict(deque)
+        self._swept = time.monotonic()
+
+    def _sweep(self, now: float) -> None:
+        """Forget visitors not seen for a day, so the table does not grow for as long as the server runs."""
+        if now - self._swept > 3600:
+            self._swept = now
+            for k in [k for k, q in self._hits.items() if not q or now - q[-1] > 86400]:
+                del self._hits[k]
 
     def allow(self, key: str, limit: int, window_s: float) -> bool:
         now = time.monotonic()
         with self._lock:
+            self._sweep(now)
             q = self._hits[key]
             while q and now - q[0] > window_s:
                 q.popleft()
@@ -85,7 +97,7 @@ class Limiter:
     def remaining(self, key: str, limit: int, window_s: float) -> int:
         now = time.monotonic()
         with self._lock:
-            q = self._hits[key]
+            q = self._hits.get(key, ())
             return max(0, limit - sum(1 for t in q if now - t <= window_s))
 
 
@@ -93,13 +105,14 @@ LIMITS = Limiter()
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+    # Behind a proxy uvicorn (--proxy-headers, see the Dockerfile) already puts the visitor's address here. Reading
+    # X-Forwarded-For directly would let anyone dodge the limits by sending a made-up one.
+    return request.client.host if request.client else "unknown"
 
 
 def has_access(request: Request) -> bool:
     key = request.headers.get("x-access-key", "")
-    return bool(key) and key in SETTINGS.access_keys
+    return bool(key) and any(hmac.compare_digest(key.encode(), k.encode()) for k in SETTINGS.access_keys)
 
 
 @app.middleware("http")
@@ -119,7 +132,7 @@ def health():
 @app.get("/api/meta")
 def meta(request: Request):
     ip = client_ip(request)
-    return {"version": __version__, "default_year": SETTINGS.default_year, "years": [2026, 2025, 2024, 2023],
+    return {"version": __version__, "default_year": SETTINGS.default_year, "years": SETTINGS.seasons,
             "knowledge": _kb_stats(),
             "ai": {"enabled": llm.available(), "model": SETTINGS.gemini_model if llm.available() else None, "unlimited": has_access(request),
                    "remaining": None if has_access(request) else LIMITS.remaining("ai:" + ip, SETTINGS.ai_per_ip_per_hour, 3600)},
@@ -154,16 +167,17 @@ def latest():
         r = ses.results.head(3)
         return {"session": ref.to_dict(), "podium": [{"position": int(x.position), "code": x.code, "name": x.name, "team": x.team,
                                                       "colour": x.colour} for x in r.itertuples()]}
-    except Exception as exc:  # noqa: BLE001
-        return {"session": None, "podium": [], "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - the page works without this card
+        log.warning("latest race unavailable: %s", exc)
+        return {"session": None, "podium": []}
 
 
 # --------------------------------------------------------------------------- catalogue
 def _safe(fn, *args, **kw):
     try:
         return fn(*args, **kw)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
+    except LookupError as exc:                          # KeyError is a LookupError too, but its text means nothing to a reader
+        raise HTTPException(404, str(exc) if type(exc) is LookupError else "Not found") from exc
     except DataUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
 
@@ -219,7 +233,7 @@ def _csv(v: str | None) -> tuple:
     return tuple(x.strip().upper() for x in (v or "").split(",") if x.strip())
 
 
-@functools.lru_cache(maxsize=256)
+@functools.lru_cache(maxsize=96)                        # each entry holds a view's charts: up to ~1 MB
 def _view(key: int, view: str, drivers: tuple, laps: tuple, _version: float = 0.0) -> str:
     ses = load(key)
     blocks = SESSION_VIEWS[view](ses, list(drivers) or None, [int(x) for x in laps] or None)
@@ -234,11 +248,15 @@ def session_view(key: int, view: str, drivers: str | None = None, laps: str | No
     try:
         # versioned by when the session's data was loaded: a race still settling is re-read every few minutes
         return Response(_view(key, view, _csv(drivers), lap_t, load(key).loaded_at), media_type="application/json")
-    except (LookupError, DataUnavailable) as exc:
+    except Exception as exc:  # noqa: BLE001 - a view that fails must not take the page down
+        return _failed_view(view, exc)
+
+
+def _failed_view(view: str, exc: Exception) -> dict:
+    if type(exc) is LookupError or isinstance(exc, DataUnavailable):
         return {"blocks": [B.notice(str(exc), "warning")]}
-    except Exception as exc:  # noqa: BLE001
-        log.exception("view %s failed", view)
-        return {"blocks": [B.notice(f"This view could not be built ({type(exc).__name__}).", "error")]}
+    log.error("view %s failed", view, exc_info=exc)
+    return {"blocks": [B.notice("This view could not be built from the published data.", "error")]}
 
 
 SEASON_VIEWS = {
@@ -261,8 +279,8 @@ def season_view(year: int, view: str, drivers: str | None = None):
         raise HTTPException(404, f"Unknown view '{view}'")
     try:
         return Response(_season_view(year, view, _csv(drivers), freshness.season_stamp(year)), media_type="application/json")
-    except (LookupError, DataUnavailable) as exc:
-        return {"blocks": [B.notice(str(exc), "warning")]}
+    except Exception as exc:  # noqa: BLE001
+        return _failed_view(view, exc)
 
 
 # --------------------------------------------------------------------------- chat
@@ -277,9 +295,10 @@ def _sse(events: Iterator[dict]) -> Iterator[str]:
     try:
         for ev in events:
             yield "data: " + json.dumps(ev, default=str) + "\n\n"
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         log.exception("chat stream failed")
-        yield "data: " + json.dumps({"event": "block", "block": B.notice(f"Stream error: {exc}", "error")}) + "\n\n"
+        sorry = B.notice("Something went wrong while answering. Please ask again.", "error")
+        yield "data: " + json.dumps({"event": "block", "block": sorry}) + "\n\n"
         yield "data: " + json.dumps({"event": "done", "query": None}) + "\n\n"
 
 
@@ -317,13 +336,15 @@ def _chat_events(body: ChatIn, request: Request) -> Iterator[dict]:
         for ev in agent.answer(body.message, body.context, body.history):
             produced = produced or ev.get("event") in ("block", "answer")
             yield ev
-    except llm.LLMError as exc:
-        log.warning("agent failed: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - whatever goes wrong with the assistant, the visitor still gets an answer
+        known = isinstance(exc, llm.LLMError)
+        log.warning("agent failed: %s", exc, exc_info=None if known else exc)
         if produced:
-            yield {"event": "answer", "markdown": f"_The AI assistant stopped early ({exc}). The analyses above are complete._"}
             yield {"event": "done", "query": body.context}
         else:
-            yield from _engine_events(body, B.notice(f"{exc} This answer comes from the built-in engine.", "warning"))
+            yield {"event": "answer_reset"}                    # clear any half-written text
+            why = str(exc) if known else "The AI assistant could not finish this answer."
+            yield from _engine_events(body, B.notice(f"{why} This answer comes from the built-in engine.", "warning"))
 
 
 @app.post("/api/chat")
@@ -353,6 +374,8 @@ if SETTINGS.web_dir.exists():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "Not found")
         f = SETTINGS.web_dir / path
         if path and f.is_file() and SETTINGS.web_dir in f.resolve().parents:
             return FileResponse(f)

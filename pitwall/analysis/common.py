@@ -65,3 +65,11 @@ def pick_drivers(ses: Session, wanted: list[str] | None, default_n: int = 10) ->
     if wanted:
         return [d for d in wanted if d in set(ses.drivers["code"])]
     return codes[:default_n]
+
+
+def lap_at(ses: Session, driver: str | int, when: pd.Timestamp) -> int | None:
+    """The lap a driver (code or car number) was on at a moment in time."""
+    L = ses.laps[ses.laps["code" if isinstance(driver, str) else "driver_number"] == driver].dropna(subset=["lap_start"])
+    end = L["lap_end"].fillna(L["lap_start"] + pd.Timedelta(minutes=3))
+    hit = L[(L["lap_start"] <= when) & (end >= when)]
+    return int(hit["lap"].iat[0]) if len(hit) else None

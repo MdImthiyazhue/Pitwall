@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from .. import blocks as B
-from ..charts import ACCENT, COMPOUND_SYMBOL, MUTED, driver_line, driver_marker, lap_tick, style
+from ..charts import ACCENT, MUTED, driver_line, style
 from ..data.session import COMPOUND_COLOURS, Session
 from .common import clean_race_laps, gaps_to_leader, neutralised_laps, pick_drivers, positions_by_lap
 
@@ -55,7 +55,7 @@ def overview(ses: Session, **_) -> list[dict]:
     fl = best.iloc[0] if len(best) else None
     _, periods = neutralised_laps(ses)
     kinds = pd.Series([p.kind for p in periods]).value_counts().to_dict()
-    gain = c.dropna(subset=["gained"]).sort_values("gained", ascending=False)
+    gain = fin.dropna(subset=["gained"]).sort_values("gained", ascending=False)
     top_gain = gain.iloc[0] if len(gain) and gain["gained"].iat[0] > 0 else None
     dnfs = c[c["status"] != "Finished"]["code"].tolist()
     finishers = set(c.loc[c["status"] == "Finished", "driver_number"])
@@ -75,7 +75,7 @@ def overview(ses: Session, **_) -> list[dict]:
     if top_gain is not None:
         lines.append(f"Biggest climber: **{top_gain['code']}**, P{int(top_gain['grid'])} → P{int(top_gain['position'])} "
                      f"(+{int(top_gain['gained'])}).")
-    neut = [f"{v} × {k.replace('_', ' ').replace('vsc', 'VSC').replace('safety car', 'safety car')}" for k, v in kinds.items()]
+    neut = [f"{v} × {k.replace('_', ' ').replace('vsc', 'VSC')}" for k, v in kinds.items()]
     if neut:
         lines.append("Neutralisations: " + ", ".join(neut) + ".")
     if dnfs:

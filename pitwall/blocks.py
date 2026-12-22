@@ -84,9 +84,3 @@ def fmt_lap(seconds: float | None) -> str:
         return "–"
     m, s = divmod(float(seconds), 60)
     return f"{int(m)}:{s:06.3f}" if m else f"{s:.3f}"
-
-
-def fmt_gap(seconds: float | None, plus: bool = True) -> str:
-    if seconds is None or not np.isfinite(seconds):
-        return "–"
-    return f"{'+' if plus and seconds >= 0 else ''}{seconds:.3f}s"

@@ -26,7 +26,7 @@ function dayLabel(date: string): string {
 function Outlets({ s }: { s: Story }) {
   return (
     <span className="text-xs text-muted">
-      {s.source}{s.sources.length > 1 && <> · <span title={s.sources.join(", ")}>+{s.sources.length - 1} more outlet{s.sources.length > 2 ? "s" : ""}</span></>} · {ago(s.published)}
+      {s.source}{s.sources.length > 1 && <> · <span title={s.sources.join(", ")}>+{s.sources.length - 1} more outlet{s.sources.length > 2 ? "s" : ""}</span></>}{!s.approx && <> · {ago(s.published)}</>}
     </span>
   );
 }
@@ -123,6 +123,12 @@ export default function Home() {
               <div className="flex flex-col gap-2.5">{d.stories.map((s) => <StoryCard key={s.url} s={s} />)}</div>
             </section>
           ))}
+          {!!feed?.undated.length && (
+            <section className="mb-7">
+              <h2 className="mb-2.5 px-1 py-1.5 text-[12px] font-semibold uppercase tracking-[0.16em] text-muted">More from {[...new Set(feed.undated.map((s) => s.source))].join(", ")} (no date given)</h2>
+              <div className="flex flex-col gap-2.5">{feed.undated.map((s) => <StoryCard key={s.url} s={s} />)}</div>
+            </section>
+          )}
           {feed && <p className="text-xs text-faint">Headlines from {feed.sources.join(", ")}. Stories open on the publisher's site.</p>}
         </div>
 

@@ -6,7 +6,6 @@ import pytest
 from tyredeg import strategy
 from tyredeg.analysis import analyse_race, explain
 from tyredeg.cleaning import gap_to_car_ahead, neutralisation_periods
-from tyredeg.sources.openf1 import assign_stints
 from tyredeg.synthetic import make_race
 
 
@@ -147,27 +146,3 @@ def test_gap_to_car_ahead_uses_road_order():
     assert g.iloc[3] == pytest.approx(1.4)
 
 
-def test_openf1_stints_rebuilt_from_pit_out_laps():
-    """OpenF1 stint 2 starts on the in-lap (lap 11); the real out-lap is 12."""
-    laps = pd.DataFrame({"driver_number": [1] * 14, "lap": range(1, 15),
-                         "pit_out": [False] * 11 + [True] + [False] * 2})
-    stints = pd.DataFrame({"driver_number": [1, 1], "stint_number": [1, 2], "lap_start": [1, 11], "lap_end": [10, 14],
-                           "compound": ["MEDIUM", "HARD"], "tyre_age_at_start": [0, 3]})
-    d = assign_stints(laps, stints).set_index("lap")
-    assert d.loc[11, "compound"] == "MEDIUM" and d.loc[11, "pit_in"]
-    assert d.loc[12, "compound"] == "HARD" and d.loc[12, "tyre_age"] == 4
-    assert d.loc[14, "stint"] == 2
-
-
-def test_pit_lane_drive_through_is_not_a_tyre_change():
-    """Monaco 2026: sent through the pit lane under SC on lap 9 (same set, age continues), then a
-    real stop for new softs on lap 15. The pit-lane laps stay flagged but only one new stint starts."""
-    laps = pd.DataFrame({"driver_number": [1] * 20, "lap": range(1, 21),
-                         "pit_out": [False] * 9 + [True] + [False] * 5 + [True] + [False] * 4})
-    stints = pd.DataFrame({"driver_number": [1, 1, 1], "stint_number": [1, 2, 3], "lap_start": [1, 9, 15],
-                           "lap_end": [8, 14, 20], "compound": ["MEDIUM", "MEDIUM", "SOFT"],
-                           "tyre_age_at_start": [0, 8, 0]})
-    d = assign_stints(laps, stints).set_index("lap")
-    assert d.loc[10, "pit_out"] and d.loc[9, "pit_in"]          # still a pit-lane lap
-    assert d.loc[10, "stint"] == 1 and d.loc[14, "tyre_age"] == 14
-    assert d.loc[16, "stint"] == 2 and d.loc[16, "compound"] == "SOFT"

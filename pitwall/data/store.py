@@ -18,6 +18,7 @@ from pathlib import Path
 import requests
 
 from ..config import SETTINGS
+from .freshness import EMPTY_S
 
 log = logging.getLogger(__name__)
 BASE = "https://api.openf1.org/v1/"
@@ -25,7 +26,6 @@ BASE = "https://api.openf1.org/v1/"
 _PER_SECOND, _PER_MINUTE = 3, 28
 _lock = threading.Lock()
 _calls: deque[float] = deque()
-_EMPTY_S = 30 * 60          # matches freshness.EMPTY_S (kept here to avoid an import cycle)
 
 
 class DataUnavailable(RuntimeError):
@@ -58,7 +58,7 @@ def get(endpoint: str, ttl_s: float | None = None, cache_empty: bool = True, fin
         fresh = final or ((ttl_s is None or age < ttl_s) and (final_after is None or time.time() < final_after))
         if fresh:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data or final or age < _EMPTY_S:
+            if data or final or age < EMPTY_S:
                 return data
     data = _fetch(endpoint, params)
     if data is None:                       # network failure: fall back to a stale copy if any

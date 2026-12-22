@@ -11,7 +11,7 @@ from .. import blocks as B
 from ..charts import MUTED, driver_line, style
 from ..config import ROOT
 from ..data import catalog, freshness, store
-from ..data.session import load, readable_colour
+from ..data.session import load
 
 
 def _scoring_sessions(year: int) -> pd.DataFrame:
@@ -40,6 +40,19 @@ def _standings_table_cached(year: int, teams: bool, _stamp: tuple = ()) -> pd.Da
             data["colour"] = data["driver_number"].map(d["colour"])
         rows.append(data)
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+
+
+def championship_points(year: int) -> pd.Series:
+    """Official points per driver code, sprints included (race results alone leave sprint points out)."""
+    t = _standings_table(year, False)
+    if t.empty:
+        return pd.Series(dtype=float)
+    return t.dropna(subset=["code"]).sort_values("date").groupby("code")["points_current"].last()
+
+
+def _season_over(year: int) -> bool:
+    s = catalog.season(year)
+    return len(s) > 0 and len(catalog.completed(year)) == len(s)
 
 
 TEAM_COLOURS_FALLBACK = "#8a8a99"
@@ -73,8 +86,9 @@ def standings(year: int, teams: bool = False, drivers: list[str] | None = None, 
                                  hovertemplate=f"{k} after %{{customdata[0]}} %{{customdata[1]}}: %{{y:g}} pts<extra></extra>"))
     style(fig, 460, x_title="Round", y_title="Points")
     leader = last.iloc[0]
-    lines = [f"After round {int(last['round'].max())} of {year}, **{leader[key]}** leads the {'constructors' if teams else 'drivers'}' "
-             f"championship with {leader['points_current']:g} points"]
+    title = f"{'constructors' if teams else 'drivers'}' championship with {leader['points_current']:g} points"
+    lines = [f"**{leader[key]}** won the {year} {title}" if _season_over(year)
+             else f"After round {int(last['round'].max())} of {year}, **{leader[key]}** leads the {title}"]
     if len(last) > 1:
         lines[0] += f", {leader['points_current'] - last['points_current'].iat[1]:g} ahead of {last[key].iat[1]}."
     tab = last[[key, "position_current", "points_current"]].rename(columns={key: "Team" if teams else "Driver",
@@ -125,6 +139,7 @@ def teammates(year: int, drivers: list[str] | None = None, team: str | None = No
     if H.empty:
         return [B.notice("No teammate pairs found.", "warning")]
     rows = []
+    pts = championship_points(year)
     for team_name, g in H.groupby("team"):
         codes = sorted(set(g["ahead"]) | set(g["behind"]))
         if len(codes) != 2:
@@ -132,7 +147,6 @@ def teammates(year: int, drivers: list[str] | None = None, team: str | None = No
         a, b = codes
         q = g[g["session"] == "Qualifying"]
         r = g[(g["session"] == "Race") & g["counts"]]
-        pts = R[(R["team"] == team_name) & (R["session"] == "Race")].groupby("code")["points"].sum()
         rows.append({"Team": team_name, "Pair": f"{a} vs {b}", "Quali": f"{(q['ahead'] == a).sum()}–{(q['ahead'] == b).sum()}",
                      "Race": f"{(r['ahead'] == a).sum()}–{(r['ahead'] == b).sum()}",
                      "Points": f"{pts.get(a, 0):g}–{pts.get(b, 0):g}", "_a": a, "_b": b,
@@ -178,10 +192,24 @@ def driver_season(year: int, drivers: list[str], **_) -> list[dict]:
     style(fig, 380, y_title="Position")
     fig.update_yaxes(autorange="reversed", dtick=2)
     fin = r[r["status"] == "Finished"]
-    txt = (f"**{g['name'].iat[0]}** ({g['team'].iat[-1]}) in {year}: {int(r['points'].sum()):g} points from {len(r)} races, "
-           f"{(fin['position'] == 1).sum()} wins, {(fin['position'] <= 3).sum()} podiums, best qualifying P{int(q.min()) if len(q) else '–'}, "
-           f"average finish P{fin['position'].mean():.1f}; {len(r) - len(fin)} non-finishes.")
+    points = championship_points(year).get(code, r["points"].sum())
+    wins, podiums, out = int((fin["position"] == 1).sum()), int((fin["position"] <= 3).sum()), len(r) - len(fin)
+    txt = (f"**{g['name'].iat[0]}** ({g['team'].iat[-1]}) in {year}: {points:g} championship points (sprints included) from {len(r)} "
+           f"Grands Prix, {wins} win{'s' if wins != 1 else ''}, {podiums} podium{'s' if podiums != 1 else ''}"
+           + (f", best qualifying P{int(q.min())}" if q.notna().any() else "")
+           + (f", average finish P{fin['position'].mean():.1f}" if len(fin) else "")
+           + f"; {out} non-finish{'es' if out != 1 else ''}.")
     return [B.text(txt), B.chart(fig, f"{code}'s {year} season", "Open circles: qualifying; filled: race finish (non-finishes omitted).")]
+
+
+def _circuit_wear(dry: pd.DataFrame, min_laps: int = 40) -> pd.Series:
+    """Average wear per circuit (s/lap of age) over the compounds raced there, weighted by clean laps."""
+    out = {}
+    for _, r in dry.iterrows():
+        used = [(r[f"{c}_wear"], r[f"{c}_laps"]) for c in ("soft", "medium", "hard") if r[f"{c}_laps"] >= min_laps and pd.notna(r[f"{c}_wear"])]
+        if used:
+            out[r["event"].replace(" Grand Prix", "")] = sum(w * n for w, n in used) / sum(n for _, n in used)
+    return pd.Series(out, dtype=float).sort_values(ascending=False)
 
 
 def tyre_season(year: int, **_) -> list[dict]:
@@ -194,15 +222,16 @@ def tyre_season(year: int, **_) -> list[dict]:
     S = season_summary(pd.read_csv(races), pd.read_csv(cards) if cards.exists() else pd.DataFrame(
         columns=["pos", "timing_cost_tyres_s", "vs_field_plan_s", "event", "driver", "team", "plan", "field_plan"]))
     k = [(lbl, v) for v, lbl in S["kpis"]]
-    return [B.text("Tyre wear, pit loss and traffic cost for every race of the season, from the fuel- and traffic-corrected race models.\n\n"
+    wear = _circuit_wear(S["dry"])
+    named = lambda s: ", ".join(f"**{gp}** ({v:+.3f})" for gp, v in s.items())  # noqa: E731
+    return [B.text((f"Hardest on tyres in {year} (seconds lost per lap of tyre age, average of the compounds raced): {named(wear.head(5))}. "
+                    f"Easiest: {named(wear.tail(4)[::-1])}.\n\n" if len(wear) >= 9 else "")
+                   + "From the race models, with fuel burn, track evolution and traffic removed. Track temperature against wear:\n\n"
                    + "\n".join(f"- {n}" for n in S["temp_notes"])),
             B.kpis(k[:8]), _chart(fig_wear_by_circuit(S["dry"])), _chart(S["temp_fig"]),
             _chart(fig_circuit_bars(S["races"], "green_pit_loss_s", "Pit stop cost by circuit", "Seconds lost (green flag)", "#8a8a99")),
             _chart(fig_circuit_bars(S["races"], "traffic_close_s", "Cost of following within 1 s", "s/lap vs clear air", "#e76624")),
             B.table(S["worst"], "Costliest strategy calls (top-10 finishers)", formats={"Timing cost (s)": "{:.1f}", "vs field's plan (s)": "{:+.1f}"})]
-
-
-_ = readable_colour
 
 
 # --------------------------------------------------------------------------- season leaderboards
@@ -281,8 +310,8 @@ def leaderboard(year: int, metric: str, drivers: list[str] | None = None, top: i
         fast = st.sort_values("stop_s").head(3)
         txt = (f"Pit stops in {year} ({len(st)} timed stops, stationary time):\n\n"
                f"- Quickest crew on average: **{team.index[0]}** ({team.iat[0]:.2f} s median); slowest: **{team.index[-1]}** ({team.iat[-1]:.2f} s).\n"
-               f"- Quickest stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in fast.itertuples()) + ".\n"
-               f"- Slowest normal stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in slow.itertuples()) + ".\n"
+               "- Quickest stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in fast.itertuples()) + ".\n"
+               "- Slowest normal stops: " + "; ".join(f"{r.code} {r.stop_s:.1f} s ({r.gp})" for r in slow.itertuples()) + ".\n"
                + (f"- {len(long)} stops of 15 s or more (repairs, red flags or penalties served) are left out.\n" if len(long) else "")
                + f"- Slowest median per driver: **{g.index[-1]}** ({g['median'].iat[-1]:.2f} s); quickest: **{g.index[0]}** ({g['median'].iat[0]:.2f} s).\n"
                f"- Longest median pit-lane time: **{g['lane'].idxmax()}** ({g['lane'].max():.1f} s entry to exit).")
@@ -297,6 +326,8 @@ def leaderboard(year: int, metric: str, drivers: list[str] | None = None, top: i
         g = f.groupby("code").agg(team=("team", "last"), races=("round", "nunique"), wins=("win", "sum"), podiums=("podium", "sum"),
                                   points_finishes=("pts", "sum"), non_finishes=("dnf", "sum"), points=("points", "sum"),
                                   avg_finish=("finish", lambda s: s[f.loc[s.index, "status"].eq("Finished")].mean()))
+        total = championship_points(year)                 # the official total, sprints included
+        g["points"] = [total.get(c, v) for c, v in g["points"].items()]
         g = g.sort_values(["points", "wins"], ascending=False)
         rel = g.sort_values("non_finishes", ascending=False)
         txt = (f"{year} after {races} races: most wins **{g['wins'].idxmax()}** ({int(g['wins'].max())}), most podiums "

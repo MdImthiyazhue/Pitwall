@@ -11,7 +11,6 @@ export type BlockBody =
   | { type: "sources"; items: Source[] };
 
 export type Source = { n: number; title: string; url: string | null; kind: string; snippet?: string; cited?: boolean };
-export type Step = { id: string; label: string; state: "running" | "done" | "error" };
 
 export type SessionInfo = {
   key: number; meeting_key: number; year: number; round: number; gp: string; name: string; type: string;
@@ -36,8 +35,7 @@ export type ChatMessage =
   | { id: string; role: "user"; text: string }
   | {
       id: string; role: "assistant"; blocks: Block[]; status?: string | null; context?: AnswerContext | null;
-      source?: "engine" | "ai"; suggestions?: string[]; done: boolean; question: string;
-      answer?: string; steps?: Step[]; plan?: { understood: string | null; format: string } | null;
+      suggestions?: string[]; done: boolean; question: string; answer?: string;
     };
 
 export type Conversation = { id: string; title: string; updated: number; messages: ChatMessage[]; context: QueryContext };
@@ -50,7 +48,7 @@ export type Meta = {
 
 export type Story = {
   source: string; title: string; url: string; summary: string; image: string | null; published: string;
-  sources: string[]; also: { source: string; url: string; title: string }[]; breaking: boolean; age_hours: number;
+  sources: string[]; also: { source: string; url: string; title: string }[]; breaking: boolean; approx?: boolean; age_hours: number;
 };
-export type NewsFeed = { updated: string; sources: string[]; breaking: Story[]; days: { date: string; stories: Story[] }[] };
+export type NewsFeed = { updated: string; sources: string[]; breaking: Story[]; days: { date: string; stories: Story[] }[]; undated: Story[] };
 export type Latest = { session: SessionInfo | null; podium: { position: number; code: string; name: string; team: string; colour: string }[] };

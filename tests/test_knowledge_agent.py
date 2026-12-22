@@ -1,9 +1,8 @@
 """Offline tests for the knowledge base (regulations, stewards' decisions, search) and the agent loop."""
-import json
 
 import pytest
 
-from pitwall.agent import agent, tools
+from pitwall.agent import agent, passages, rulings, tools
 from pitwall.knowledge import index as kb
 from pitwall.knowledge import regulations, stewards
 
@@ -106,12 +105,12 @@ def test_search_uses_f1_synonyms_and_filters(small_index):
 
 
 def test_tools_cite_their_sources(small_index):
-    r = tools.regulations_tool("leaving the track advantage")
+    r = rulings.regulations_tool("leaving the track advantage")
     assert r.sources[0]["url"].endswith("#page=12") and "[1]" in r.summary
-    s = tools.stewards_tool("left the track", driver="Hadjar")
+    s = rulings.stewards_tool("left the track", driver="Hadjar")
     assert "No further action" in s.summary
     assert s.blocks[0]["type"] == "text" and "[1]" in s.blocks[0]["markdown"] and s.blocks[1]["type"] == "table"
-    k = tools.knowledge_tool("who owns formula one")
+    k = passages.knowledge_tool("who owns formula one")
     assert "Liberty Media" in k.summary
     assert "**Most relevant passage:** “The Formula One Group is owned by Liberty Media.”" in k.blocks[0]["markdown"]
 
@@ -153,7 +152,7 @@ def test_mostly_invented_answer_falls_back_to_pitwall_text(small_index, monkeypa
 def test_tool_errors_are_reported_not_invented(monkeypatch, small_index):
     monkeypatch.setattr(agent.llm, "generate", _fake_llm([{"name": "session_results", "args": {"grand_prix": "Atlantis"}}],
                                                          "I could not find a Grand Prix called Atlantis.\nCHART: none"))
-    monkeypatch.setattr(tools, "_session", lambda *a, **k: (_ for _ in ()).throw(LookupError("No 2026 Grand Prix matches 'Atlantis'")))
+    monkeypatch.setattr(tools, "resolve_session", lambda *a, **k: (_ for _ in ()).throw(LookupError("No 2026 Grand Prix matches 'Atlantis'")))
     events = list(agent.answer("Who won in Atlantis?"))
     assert any(e["event"] == "tool" and e["state"] == "error" for e in events)
     assert "Atlantis" in next(e for e in events if e["event"] == "answer")["markdown"]
@@ -217,7 +216,7 @@ def test_fact_lookup_answers_from_the_infobox(monkeypatch):
     assert f["title"] == "Scuderia Ferrari" and hits[0][1]["value"].startswith("Benedetto Vigna")
     f, hits = facts.lookup("Who owns Formula One?")
     assert f["title"] == "Formula One Group" and hits[0][1]["value"] == "Liberty Media"
-    lines, src = tools._fact_answer("Who is the team principal of Ferrari?", 0)
+    lines, src = passages.fact_answer("Who is the team principal of Ferrari?", 0)
     assert "Benedetto Vigna" in lines[1] and "[1][2]" in lines[1] and src[1]["url"] == "https://www.bbc.com/sport/formula1/x"
 
 

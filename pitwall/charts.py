@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import plotly.graph_objects as go
 
-from .data.session import COMPOUND_COLOURS
-
 SURFACE = "#15151c"
 GRID = "#262631"
 AXIS = "#3a3a48"
@@ -18,7 +16,6 @@ ACCENT = "#ff2a2a"
 FONT = "Titillium Web, Inter, system-ui, -apple-system, Segoe UI, sans-serif"
 COMPOUND_SYMBOL = {"SOFT": "circle", "MEDIUM": "diamond", "HARD": "square", "INTERMEDIATE": "triangle-up",
                    "WET": "triangle-down", "UNKNOWN": "x"}
-_ = COMPOUND_COLOURS
 
 
 def style(fig: go.Figure, height: int = 420, legend: bool = True, x_title: str | None = None,
@@ -43,14 +40,3 @@ def style(fig: go.Figure, height: int = 420, legend: bool = True, x_title: str |
 
 def driver_line(colour: str, second: bool, width: float = 2.0) -> dict:
     return dict(color=colour, width=width, dash="dash" if second else "solid")
-
-
-def driver_marker(colour: str, second: bool, size: int = 8, symbol: str = "circle") -> dict:
-    if second:
-        return dict(color="rgba(0,0,0,0)", size=size, symbol=symbol, line=dict(color=colour, width=2))
-    return dict(color=colour, size=size, symbol=symbol, line=dict(color=SURFACE, width=1))
-
-
-def lap_tick(seconds: float) -> str:
-    m, s = divmod(seconds, 60)
-    return f"{int(m)}:{s:06.3f}"

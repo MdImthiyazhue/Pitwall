@@ -1,7 +1,8 @@
 import clsx from "clsx";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { Blocks } from "../components/Blocks";
+import type { Shell } from "../components/Layout";
 import { api } from "../lib/api";
 import type { Block, Driver } from "../lib/types";
 
@@ -12,7 +13,9 @@ const TABS = [
 
 export default function Season() {
   const [params, setParams] = useSearchParams();
-  const year = Number(params.get("year") || 2026);
+  const nav = useNavigate();
+  const { seasons } = useOutletContext<Shell>();
+  const year = Number(params.get("year") || seasons[0]);
   const tab = params.get("tab") || "drivers";
   const driver = params.get("driver") || "";
   const [blocks, setBlocks] = useState<Block[] | null>(null);
@@ -21,18 +24,23 @@ export default function Season() {
   const set = (k: string, v: string) => { const n = new URLSearchParams(params); n.set(k, v); setParams(n, { replace: true }); };
 
   useEffect(() => {
+    let live = true;
     api.season(year).then(async (r) => {
-      const last = r.grands_prix.at(-1)?.sessions.find((s) => s.name === "Race");
-      if (last) setDrivers((await api.session(last.key)).drivers);
-    }).catch(() => setDrivers([]));
+      const last = r.grands_prix.findLast((g) => g.sessions.some((s) => s.name === "Race"))?.sessions.find((s) => s.name === "Race");
+      const list = last ? (await api.session(last.key)).drivers : [];
+      if (live) setDrivers(list);
+    }).catch(() => live && setDrivers([]));
+    return () => { live = false; };
   }, [year]);
 
   useEffect(() => {
+    let live = true;
     setBlocks(null);
     setError(null);
     const d = tab === "driver" ? [driver || drivers[0]?.code].filter(Boolean) as string[] : [];
     if (tab === "driver" && !d.length) return;
-    api.seasonView(year, tab, d).then((r) => setBlocks(r.blocks)).catch((e) => setError(e.message));
+    api.seasonView(year, tab, d).then((r) => live && setBlocks(r.blocks)).catch((e) => live && setError(e.message));
+    return () => { live = false; };
   }, [year, tab, driver, drivers]);
 
   return (
@@ -44,7 +52,7 @@ export default function Season() {
         </div>
         <select value={year} onChange={(e) => set("year", e.target.value)} aria-label="Season"
           className="rounded-lg border border-line2 bg-card px-2.5 py-1.5 text-sm outline-none focus:border-accent">
-          {[2026, 2025, 2024, 2023].map((y) => <option key={y}>{y}</option>)}
+          {seasons.map((y) => <option key={y}>{y}</option>)}
         </select>
       </div>
       <div className="mt-4 flex gap-1 overflow-x-auto scroll-thin border-b border-line">
@@ -68,7 +76,7 @@ export default function Season() {
       <div className="mt-5">
         {error && <div className="rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm">{error}</div>}
         {!blocks && !error && <div className="flex flex-col gap-3">{[0, 1].map((i) => <div key={i} className="h-48 animate-pulse rounded-2xl border border-line bg-card/60" />)}</div>}
-        {blocks && <Blocks blocks={blocks} />}
+        {blocks && <Blocks blocks={blocks} onAsk={(q) => nav("/ask", { state: { ask: q, fresh: Date.now() } })} />}
       </div>
     </div>
   );

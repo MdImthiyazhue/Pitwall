@@ -45,7 +45,6 @@ export const api = {
 
 export type ChatEvent =
   | { event: "source"; source: "engine" | "ai" }
-  | { event: "understood"; confident: boolean }
   | { event: "context"; label: string; title: string; intent: string; session: SessionInfo | null; drivers: string[]; year: number }
   | { event: "status"; text: string }
   | { event: "block"; block: Block }
@@ -54,7 +53,6 @@ export type ChatEvent =
   | { event: "answer"; markdown: string }
   | { event: "answer_delta"; text: string }
   | { event: "answer_reset" }
-  | { event: "plan"; understood: string | null; format: string }
   | { event: "done"; query: QueryContext };
 
 /** POST a question and receive the answer as a stream of server-sent events. */

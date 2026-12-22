@@ -2,7 +2,7 @@
 # Oracle VM is set up) deploy it there. See deploy/DEPLOY.md, "Automatic deployment from GitHub".
 #
 # Repository settings used (Settings -> Secrets and variables -> Actions):
-#   variable ORACLE_HOST   the VM's public IP or hostname       (deploy is skipped until this is set)
+#   variable ORACLE_HOST   the VM's public IP or hostname       (nothing is built or deployed until this is set)
 #   variable ORACLE_USER   SSH user on the VM, e.g. ubuntu
 #   secret   ORACLE_SSH_KEY  private SSH key that can log in to the VM
 # The Gemini key and other app settings stay in deploy/.env on the VM, never in GitHub.
@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   image:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Dormant until a server is configured: then every push that passes the tests is deployed.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && vars.ORACLE_HOST != '')
     runs-on: ubuntu-24.04-arm            # Oracle's free VMs are Arm (Ampere): build natively, no emulation
     permissions:
       contents: read

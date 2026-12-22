@@ -28,6 +28,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 8px;b
 th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.06em}
 .notice{border-left:3px solid #4aa3ff;padding:8px 12px;background:#121826;border-radius:6px;margin:12px 0}
 .notice.warning{border-color:#ffb020;background:#1d1810}.notice.error{border-color:var(--accent);background:#1f1012}
+.src{color:var(--muted);font-size:13px}a{color:#7db8ff}
 footer{color:var(--muted);font-size:12px;margin-top:40px;border-top:1px solid var(--line);padding-top:12px}
 @media print{body{background:#fff;color:#111}.card,.kpi,.pod{background:#fff;border-color:#ddd}}
 """
@@ -88,12 +89,16 @@ def _block(b: dict, i: int) -> str:
         rows = "".join("<tr>" + "".join(f"<td>{html.escape('' if v is None else str(v))}</td>" for v in r) + "</tr>" for r in b["rows"])
         return f"<div class='card'>{head}<table><thead><tr>{th}</tr></thead><tbody>{rows}</tbody></table></div>"
     if t == "chart":
-        fig = json.dumps(b["figure"])
+        fig = json.dumps(b["figure"]).replace("</", "<\\/")          # text in a chart must not close the script tag
         return (f"<div class='card'>{head}<div id='c{i}'></div></div>"
                 f"<script>(function(){{var f={fig};Plotly.newPlot('c{i}',f.data,f.layout,{{displaylogo:false,responsive:true}});}})();</script>")
-    if t == "suggestions":
-        return ""
-    return ""
+    if t == "sources":
+        items = "".join(
+            f"<li value='{int(s['n'])}'>" + (f"<a href='{html.escape(s['url'], quote=True)}'>{html.escape(s['title'])}</a>"
+                                             if str(s.get("url") or "").startswith("http") else html.escape(s["title"])) + "</li>"
+            for s in b["items"])
+        return f"<h3>Sources</h3><ol class='src'>{items}</ol>"
+    return ""                                                  # suggestions belong to the app, not to a report
 
 
 def build(title: str, blocks: list[dict], subtitle: str | None = None) -> str:

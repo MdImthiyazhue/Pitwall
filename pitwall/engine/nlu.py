@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import pandas as pd
 
@@ -117,9 +117,13 @@ class Query:
 
 
 # --------------------------------------------------------------------------- roster
-@functools.lru_cache(maxsize=4)
 def roster(year: int) -> pd.DataFrame:
     """Everyone who drove in a race session that season, with name variants for matching."""
+    return _roster(year, len(catalog.completed(year)))       # rebuilt when another session has finished
+
+
+@functools.lru_cache(maxsize=4)
+def _roster(year: int, _sessions: int) -> pd.DataFrame:
     s = catalog.completed(year)
     s = s[s["session_name"] == "Race"] if len(s) else s
     frames = []
@@ -161,7 +165,8 @@ def parse(text: str, context: Query | None = None, default_year: int | None = No
     if m:
         q.year = int(m.group(1))
         q.explicit.add("year")
-    year = q.year or (context.year if context and context.year else default_year)
+    # A season without timing data ("who won in 2021?") is answered once, not carried into the next question.
+    year = q.year or (context.year if context and context.year in SETTINGS.seasons else default_year)
 
     # Intent scores
     scores: dict[str, float] = {}
@@ -294,7 +299,3 @@ def session_for(q: Query) -> str:
     if q.intent == "telemetry":
         return "Race" if q.laps else "Qualifying"
     return "Race"
-
-
-def with_session(q: Query, name: str) -> Query:
-    return replace(q, session=name)

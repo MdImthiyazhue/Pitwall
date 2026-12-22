@@ -2,7 +2,7 @@
 import json
 
 from pitwall import news
-from pitwall.agent import tools
+from pitwall.agent import passages
 from pitwall.knowledge import live, wiki
 
 LAMBIASE = {"title": "Gianpiero Lambiase", "url": "https://en.wikipedia.org/wiki/Gianpiero_Lambiase", "fetched": "15 Dec 2026",
@@ -38,15 +38,15 @@ def test_live_lookup_finds_people_outside_the_saved_articles(monkeypatch, tmp_pa
                         "Max Verstappen announced he would race at the 2027 24 Hours of Daytona in a Mercedes GT3."})]
     ranked = live.rank("Max Verstappen race engineer 2027", unrelated, fresh, 3)
     assert "Tom Hart" in ranked[0][1]["text"]                                  # the answer outranks the Daytona passage
-    i, lead = tools._best_sentence(ranked, "Who will be the race engineer for Max Verstappen in 2027?")
+    i, lead = passages.best_sentence(ranked, "Who will be the race engineer for Max Verstappen in 2027?")
     assert "Tom Hart" in lead
 
 
 def test_saved_passage_counts_only_when_it_is_about_the_subject():
     race_report = {"title": "2026 Abu Dhabi Grand Prix – Post-race", "text": "It was the final race with Gianpiero Lambiase at Red Bull."}
     own_article = {"title": "Gianpiero Lambiase – Career", "text": "Gianpiero Lambiase joined Red Bull in 2015."}
-    assert not tools._covers(race_report, "Gianpiero Lambiase Red Bull")
-    assert tools._covers(own_article, "Gianpiero Lambiase Red Bull")
+    assert not passages.covers(race_report, "Gianpiero Lambiase Red Bull")
+    assert passages.covers(own_article, "Gianpiero Lambiase Red Bull")
 
 
 def test_news_archive_keeps_headlines_and_finds_announcements(monkeypatch, tmp_path):
@@ -68,3 +68,28 @@ def test_where_is_he_going_is_not_a_question_about_a_teams_base():
     from pitwall.knowledge import facts
     found = facts.lookup("Who is replacing Lambiase at Red Bull and where is he going?")
     assert not found or "base" not in dict(found[1])
+
+
+def test_undated_stories_never_pose_as_fresh_news(monkeypatch, tmp_path):
+    """Formula1.com gives no dates. After a gap (server off, first run) a new item could be days old."""
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(news, "SETTINGS", type("S", (), {"data_dir": tmp_path})())
+    now = datetime.now(timezone.utc)
+    fresh = lambda url: {"source": "Formula1.com", "title": f"Story {url}", "url": url, "summary": "", "image": None,
+                         "published": now.isoformat(), "dated": False}
+    a = [fresh("a")]
+    news._first_seen(a)                                                         # first run: age unknown
+    assert a[0]["approx"]
+    b = [fresh("a"), fresh("b")]
+    news._first_seen(b)                                                         # watched since: b really is new
+    assert b[0]["approx"] and not b[1]["approx"]
+    seen = json.loads((tmp_path / "news_seen.json").read_text(encoding="utf-8"))
+    seen["_checked"] = (now - timedelta(days=7)).isoformat()
+    (tmp_path / "news_seen.json").write_text(json.dumps(seen), encoding="utf-8")
+    c = [fresh("c")]
+    news._first_seen(c)                                                         # a week offline: unknown again
+    assert c[0]["approx"]
+    dated = {**fresh("d"), "source": "BBC Sport", "title": "Ferrari sign a new driver today", "dated": True, "approx": False}
+    monkeypatch.setattr(news, "stories", lambda force=False: news._cluster([*c, dated]))
+    feed = news.feed()
+    assert [s["url"] for d in feed["days"] for s in d["stories"]] == ["d"] and [s["url"] for s in feed["undated"]] == ["c"]

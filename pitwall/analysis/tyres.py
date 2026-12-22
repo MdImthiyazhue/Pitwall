@@ -5,7 +5,6 @@ import re
 import threading
 
 import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
 
 from .. import blocks as B
@@ -14,7 +13,7 @@ from ..data import catalog
 from ..data.catalog import SessionRef
 
 
-_locks: dict[tuple[int, int], threading.Lock] = {}
+_locks: dict[tuple, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
@@ -36,7 +35,7 @@ def _compute(year: int, rnd: int):
     held = _models.get((year, rnd))
     if held and freshness.is_current(held[1], ref):
         return held[0]
-    path = SETTINGS.data_dir / "models" / f"race_{year}_{rnd:02d}_v1.pkl"
+    path = SETTINGS.data_dir / "models" / f"race_{year}_{rnd:02d}_v2.pkl"
     if path.exists() and freshness.is_current(path.stat().st_mtime, ref):
         try:
             a = pickle.loads(path.read_bytes())
@@ -54,6 +53,29 @@ def _compute(year: int, rnd: int):
         pass
     _models[(year, rnd)] = (a, time.time())
     return a
+
+
+def _saved(ref: SessionRef, what: str, build):
+    """A result that takes seconds to work out, kept on disk under the same freshness rule as the race model."""
+    import pickle
+    from ..config import SETTINGS
+    from ..data import freshness
+    path = SETTINGS.data_dir / "models" / f"{what}_{ref.year}_{ref.round:02d}_v2.pkl"
+    with _locks_guard:
+        lock = _locks.setdefault((ref.year, ref.round, what), threading.Lock())
+    with lock:                                            # built once even when several requests arrive together
+        if path.exists() and freshness.is_current(path.stat().st_mtime, ref):
+            try:
+                return pickle.loads(path.read_bytes())
+            except Exception:  # noqa: BLE001 - stale or incompatible: build it again
+                pass
+        out = build()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(pickle.dumps(out))
+        except OSError:
+            pass
+        return out
 
 
 def _analysis(year: int, rnd: int):
@@ -173,8 +195,7 @@ def confounders(ref: SessionRef, **_) -> list[dict]:
 
 def scorecard(ref: SessionRef, **_) -> list[dict]:
     from tyredeg.report import scorecard as sc
-    a = analysis_for(ref)
-    s = sc(a)
+    s = _saved(ref, "scorecard", lambda: sc(analysis_for(ref)))
     if s.empty or "plan" not in s:
         return [B.notice("No strategy scorecard could be built for this race.", "warning")]
     worst = s.dropna(subset=["timing_cost_tyres_s"]).sort_values("timing_cost_tyres_s", ascending=False)
@@ -186,5 +207,3 @@ def scorecard(ref: SessionRef, **_) -> list[dict]:
     return [B.text(txt), B.table(tab, "Strategy scorecard", formats={"Timing cost (s)": "{:.1f}", "With SC hindsight (s)": "{:.1f}",
                                                                       "vs field plan (s)": "{:+.1f}"}, max_rows=30)]
 
-
-_ = pd

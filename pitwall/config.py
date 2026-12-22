@@ -29,6 +29,9 @@ def _env_list(name: str) -> list[str]:
     return [x.strip() for x in os.environ.get(name, "").split(",") if x.strip()]
 
 
+FIRST_SEASON = 2023
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = Path(os.environ.get("PITWALL_DATA_DIR", ROOT / "cache"))
@@ -52,8 +55,9 @@ class Settings:
     auto_refresh: bool = os.environ.get("PITWALL_AUTO_REFRESH", "1") not in ("0", "false", "no")
 
     @property
-    def ai_enabled(self) -> bool:
-        return bool(self.gemini_api_key)
+    def seasons(self) -> list[int]:
+        """Seasons with timing data (OpenF1 starts in 2023), newest first."""
+        return list(range(self.default_year, FIRST_SEASON - 1, -1))
 
 
 SETTINGS = Settings()

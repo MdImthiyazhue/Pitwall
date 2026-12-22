@@ -7,7 +7,8 @@ import { useConversations } from "../lib/conversations";
 import type { Meta } from "../lib/types";
 import { Logo } from "./Logo";
 
-export type Shell = ReturnType<typeof useConversations> & { meta: Meta | null; refreshMeta: () => void; openAccess: () => void };
+export type Shell = ReturnType<typeof useConversations> & { meta: Meta | null; seasons: number[]; refreshMeta: () => void; openAccess: () => void };
+const SEASONS = [2026, 2025, 2024, 2023];          // until the server says which seasons it has
 
 function AccessDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [value, setValue] = useState(accessKey.get());
@@ -91,7 +92,7 @@ export function Layout() {
             <NavLink to={`/c/${c.id}`} className={({ isActive }) => clsx("flex-1 truncate px-2 py-1.5 text-[13px]", isActive ? "text-white" : "text-muted")}>
               {c.title}
             </NavLink>
-            <button onClick={() => { convs.remove(c.id); if (loc.pathname === `/c/${c.id}`) nav("/"); }}
+            <button onClick={() => { convs.remove(c.id); if (loc.pathname === `/c/${c.id}`) nav("/ask"); }}
               className="mr-1 hidden rounded p-1 text-faint hover:text-accent group-hover:block" aria-label={`Delete ${c.title}`}>
               <Trash2 className="size-3.5" />
             </button>
@@ -101,7 +102,7 @@ export function Layout() {
     </aside>
   );
 
-  const shell: Shell = { ...convs, meta, refreshMeta, openAccess: () => setDialog(true) };
+  const shell: Shell = { ...convs, meta, seasons: meta?.years ?? SEASONS, refreshMeta, openAccess: () => setDialog(true) };
   return (
     <div className="flex h-full">
       <div className="hidden lg:block">{sidebar}</div>

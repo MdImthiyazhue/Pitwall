@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import traceback
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -16,27 +18,36 @@ from .sources.fastf1_source import schedule
 log = logging.getLogger(__name__)
 
 
-def run_season(year: int, rounds: list[int] | None = None, reports: bool = True, source: str = "auto") -> dict:
+def _one_race(year: int, rnd: int, source: str, reports: bool) -> dict:
+    """One race, in its own process: season summary row, scorecard and (optionally) its HTML report."""
+    try:
+        a = analyse_race(load_race(year, rnd, source=source), sensitivity=reports)
+        return {"race": race_summary(a), "card": scorecard(a).assign(round=a.race.round, event=a.race.event),
+                "path": build_report(a) if reports else None}
+    except Exception as exc:  # noqa: BLE001 - one bad race must not stop the season
+        log.debug(traceback.format_exc())
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def run_season(year: int, rounds: list[int] | None = None, reports: bool = True, source: str = "auto",
+               workers: int | None = None) -> dict:
     sched = schedule(year)
     sched = sched[sched["date"] < pd.Timestamp.now(tz="UTC").tz_localize(None)]
     if rounds:
         sched = sched[sched["round"].isin(rounds)]
     races, cards, failures = [], [], []
-    for _, ev in sched.iterrows():
-        label = f"{year} R{ev['round']:02d} {ev['event']}"
-        try:
-            race = load_race(year, int(ev["round"]), source=source)
-            a = analyse_race(race, sensitivity=reports)
-            sc = scorecard(a)
-            races.append(race_summary(a))
-            cards.append(sc.assign(round=a.race.round, event=a.race.event))
-            path = build_report(a) if reports else None
-            log.info("%s ok%s", label, f" -> {path.name}" if path else "")
-            print(f"{label}: ok" + (f" -> {path}" if path else ""), flush=True)
-        except Exception as exc:
-            failures.append({"round": int(ev["round"]), "event": ev["event"], "error": f"{type(exc).__name__}: {exc}"})
-            print(f"{label}: FAILED {type(exc).__name__}: {exc}", flush=True)
-            log.debug(traceback.format_exc())
+    workers = workers or max(1, min(6, (os.cpu_count() or 2) - 2))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        jobs = [(ev, pool.submit(_one_race, year, int(ev["round"]), source, reports)) for _, ev in sched.iterrows()]
+        for ev, job in jobs:                                    # collected in calendar order
+            label, r = f"{year} R{ev['round']:02d} {ev['event']}", job.result()
+            if "error" in r:
+                failures.append({"round": int(ev["round"]), "event": ev["event"], "error": r["error"]})
+                print(f"{label}: FAILED {r['error']}", flush=True)
+                continue
+            races.append(r["race"])
+            cards.append(r["card"])
+            print(f"{label}: ok" + (f" -> {r['path']}" if r["path"] else ""), flush=True)
     out = {"races": pd.DataFrame(races), "scorecards": pd.concat(cards, ignore_index=True) if cards else pd.DataFrame(),
            "failures": pd.DataFrame(failures)}
     REPORT_DIR.mkdir(exist_ok=True)

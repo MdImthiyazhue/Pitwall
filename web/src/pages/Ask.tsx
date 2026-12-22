@@ -126,36 +126,30 @@ export default function Ask() {
     let current: Conversation = {
       ...base, updated: Date.now(),
       messages: [...base.messages, { id: newId(), role: "user", text: q },
-        { id: aid, role: "assistant", blocks: [], status: "Reading the question…", done: false, question: q, source: "engine" }],
+        { id: aid, role: "assistant", blocks: [], status: "Reading the question…", done: false, question: q }],
     };
     setConv(current);
     shown.current = current.id;
     if (!id) nav(`/c/${current.id}`, { replace: true });
     const patch = (fn: (m: Extract<ChatMessage, { role: "assistant" }>) => Extract<ChatMessage, { role: "assistant" }>) => {
       current = { ...current, messages: current.messages.map((m) => (m.id === aid && m.role === "assistant" ? fn(m) : m)) };
-      setConv(current);
+      show();
     };
+    // The reader may open another conversation while this one is being answered: keep recording, stop drawing.
+    const show = () => { if (shown.current === current.id) setConv(current); };
     let ctx: QueryContext = base.context;
     setStreaming(true);
     abort.current = new AbortController();
     try {
       await streamChat({ message: q, context: base.context, history }, (e) => {
-        if (e.event === "source") patch((m) => ({ ...m, source: e.source }));
-        else if (e.event === "status") patch((m) => ({ ...m, status: e.text }));
+        if (e.event === "status") patch((m) => ({ ...m, status: e.text }));
         else if (e.event === "context") patch((m) => ({ ...m, context: { label: e.label, title: e.title, intent: e.intent, session: e.session, drivers: e.drivers, year: e.year } }));
         else if (e.event === "block") patch((m) => ({ ...m, blocks: [...m.blocks, e.block as Block] }));
         else if (e.event === "suggestions") patch((m) => ({ ...m, suggestions: e.items }));
         else if (e.event === "answer") patch((m) => ({ ...m, answer: e.markdown, status: null }));
         else if (e.event === "answer_delta") patch((m) => ({ ...m, answer: (m.answer ?? "") + e.text, status: null }));
         else if (e.event === "answer_reset") patch((m) => ({ ...m, answer: undefined }));
-        else if (e.event === "plan") patch((m) => ({ ...m, plan: { understood: e.understood, format: e.format }, status: "Preparing Pitwall's answer…" }));
-        else if (e.event === "tool") patch((m) => {
-          const steps = [...(m.steps ?? [])];
-          const i = steps.findIndex((x) => x.id === e.id);
-          const step = { id: e.id, label: e.label, state: e.state };
-          if (i >= 0) steps[i] = step; else steps.push(step);
-          return { ...m, steps, status: e.state === "running" ? e.label + "…" : m.status };
-        });
+        else if (e.event === "tool" && e.state === "running") patch((m) => ({ ...m, status: e.label + "…" }));
         else if (e.event === "done") ctx = e.query ?? ctx;
       }, abort.current.signal);
     } catch (err) {
@@ -164,7 +158,7 @@ export default function Ask() {
     } finally {
       patch((m) => ({ ...m, done: true, status: null }));
       current = { ...current, context: ctx, updated: Date.now() };
-      setConv(current);
+      show();
       shell.save(current);
       shell.refreshMeta();
       setStreaming(false);

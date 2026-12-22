@@ -40,8 +40,8 @@ def warm(year: int, telemetry: bool = False) -> None:
                     print(f"  ! telemetry {code}: {exc}", flush=True)
         if r.session_name == "Race":
             try:
-                from .analysis.tyres import _compute
-                _compute(year, int(r.round))              # precompute the race's tyre and strategy model
+                from .analysis import tyres
+                tyres.scorecard(load(int(r.session_key)).ref)    # builds the race's tyre and strategy model too
             except Exception as exc:  # noqa: BLE001
                 print(f"  ! model {r.gp}: {exc}", flush=True)
         print(f"[{i}/{len(s)}] {r.gp} · {r.session_name} ({time.time() - t0:.0f}s)", flush=True)

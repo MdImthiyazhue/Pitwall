@@ -83,7 +83,7 @@ and in Render create a web service from that *existing image* rather than from t
 | `GEMINI_API_KEY` | empty | Enables the AI agent (plans tool calls, writes cited answers). Free key at aistudio.google.com. Without it the built-in engine answers. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model the agent uses (a fast lite model keeps answers quick). |
 | `GEMINI_FALLBACK_MODELS` | `gemini-3.1-flash-lite,gemini-3.8-flash,gemini-3.5-flash` | Tried in order when the main model is overloaded or retired. |
-| `PITWALL_ACCESS_KEYS` | empty | Comma-separated keys. Visitors who enter one (sidebar → *Access*) get unlimited AI answers. |
+| `PITWALL_ACCESS_KEYS` | empty | Comma-separated keys. Visitors who enter one (Home page → *Team access*) get unlimited AI answers. |
 | `PITWALL_AI_PER_IP_PER_HOUR` | 10 | AI answers per visitor per hour without a key. |
 | `PITWALL_AI_PER_DAY` | 300 | AI answers per day across all anonymous visitors (your spend cap). |
 | `PITWALL_REQ_PER_MIN` | 120 | General abuse guard per IP. Built-in answers are otherwise unlimited. |
@@ -110,5 +110,5 @@ and in Render create a web service from that *existing image* rather than from t
 - **Data source.** OpenF1 republishes the official timing feed for free with a rate limit of about 30 requests a
   minute; Pitwall stays under it and caches everything. During a live session OpenF1 may require a paid plan, so
   Pitwall is a *post-session* tool: data appears shortly after each session ends.
-- **Legal.** Formula 1 names and data belong to their owners. Keep the "unofficial" notice in the footer, do not use
+- **Legal.** Formula 1 names and data belong to their owners. Keep the "unofficial" notice on the Home page, do not use
   F1 logos, and do not charge for access to the data.

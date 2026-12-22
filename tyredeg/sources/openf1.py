@@ -12,12 +12,12 @@ import threading
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import requests
 
 from ..config import CACHE_DIR
 from ..schema import conform_laps, naive_utc
+from ..stints import attach, build, match_in_laps
 
 log = logging.getLogger(__name__)
 BASE = "https://api.openf1.org/v1/"
@@ -103,26 +103,18 @@ def load(year: int, race_date: pd.Timestamp, cache_root: Path = CACHE_DIR) -> di
                 on="driver_number", how="left")
     d["team_colour"] = "#" + d["team_colour"].fillna("888888").astype(str)
 
-    d = assign_stints(d, stints)
-    # Pit records: OpenF1's lap_number is unreliable in some sessions (e.g. 2026 Australia lists every
-    # stop on lap 46), so each record is matched by timestamp to the driver's nearest in-lap.
+    d = d.sort_values(["driver_number", "lap"]).reset_index(drop=True)
+    # Lap 1 'pit-out' is a pit-lane start, not a stop.
+    d["pit_out"] = d["pit_out"].fillna(False).astype(bool) & (d["lap"] > 1)
+    d["pit_in"] = d.groupby("driver_number")["pit_out"].shift(-1).fillna(False).astype(bool)
     p = pd.DataFrame(columns=["driver_number", "lap", "pit_lane_s", "stop_s", "date"])
     if not pits.empty:
         p = pd.DataFrame({
-            "driver_number": pits["driver_number"], "lap_reported": pits["lap_number"],
-            "pit_lane_s": pits.get("lane_duration", pits.get("pit_duration")),
-            "stop_s": pits.get("stop_duration"), "date": naive_utc(pits["date"])})
-        inlaps = d.loc[d["pit_in"] & d["lap_end"].notna(), ["driver_number", "lap", "lap_end"]]
-        laps_for = []
-        for r in p.itertuples():
-            cand = inlaps[inlaps["driver_number"] == r.driver_number]
-            if cand.empty or pd.isna(r.date):
-                laps_for.append(pd.NA)
-                continue
-            dt = (cand["lap_end"] - r.date).abs()
-            laps_for.append(int(cand.loc[dt.idxmin(), "lap"]) if dt.min() < pd.Timedelta(minutes=3) else pd.NA)
-        p["lap"] = pd.array(laps_for, dtype="Int64")
-        p = p.drop(columns="lap_reported")
+            "driver_number": pits["driver_number"], "pit_lane_s": pits.get("lane_duration", pits.get("pit_duration")),
+            "stop_s": pd.to_numeric(pits.get("stop_duration"), errors="coerce"), "date": naive_utc(pits["date"])})
+        p["lap"] = match_in_laps(p, d)
+    stops = {(int(r.driver_number), int(r.lap)): r.stop_s for r in p.dropna(subset=["lap"]).itertuples()}
+    d = attach(d, build(d, stints, stops))
 
     # Position at the end of each lap: last position message before the lap ended.
     if not position.empty:
@@ -151,63 +143,3 @@ def load(year: int, race_date: pd.Timestamp, cache_root: Path = CACHE_DIR) -> di
     d = conform_laps(d)
     return {"laps": d, "race_control": race_control, "weather": w, "pits": p,
             "session_key": key, "location": sess.get("location")}
-
-
-def _tyre_set_changed(d: pd.DataFrame, st: pd.DataFrame) -> pd.Series:
-    """For each pit-out lap: did the car leave on a different tyre set?
-
-    Under a safety car or red flag cars are sometimes sent through the pit lane without stopping
-    (Monaco 2026). OpenF1 then starts a new 'stint' whose starting tyre age simply continues the
-    old one. A pit visit is a tyre change only if the compound changes or the age does not continue.
-    """
-    changed = pd.Series(True, index=d.index)
-    if st.empty:
-        return changed
-    st = st.sort_values(["driver_number", "lap_start"])
-    for i in d.index[d["pit_out"]]:
-        dn, lap = d.at[i, "driver_number"], int(d.at[i, "lap"])
-        cand = st[st["driver_number"] == dn].reset_index(drop=True)
-        # OpenF1 starts a stint on the in-lap (lap - 1), sometimes on the out-lap itself.
-        hit = [j for k in (lap - 1, lap) for j in cand.index[cand["lap_start"] == k]]
-        if not hit or hit[0] == 0:
-            continue
-        n, o = cand.loc[hit[0]], cand.loc[hit[0] - 1]
-        if pd.isna(n["tyre_age_at_start"]) or pd.isna(o["tyre_age_at_start"]) or pd.isna(o["lap_end"]):
-            continue
-        age_at_end = o["tyre_age_at_start"] + (o["lap_end"] - o["lap_start"] + 1)
-        # OpenF1 does not always advance the age over a suspension, so 'continues' means anywhere
-        # from the old stint's starting age to one lap past its end.
-        if n["compound"] == o["compound"] and o["tyre_age_at_start"] <= n["tyre_age_at_start"] <= age_at_end + 1:
-            changed[i] = False
-    return changed
-
-
-def assign_stints(d: pd.DataFrame, stints: pd.DataFrame) -> pd.DataFrame:
-    """Pit flags, stint numbers and tyre age from pit-out laps; compound and set age from OpenF1 stints.
-
-    OpenF1 stint ranges can start on the in-lap (one lap early, checked against Jolpica pit stops),
-    so stint boundaries come from the pit-out laps and each rebuilt stint takes the compound and
-    starting tyre age of the OpenF1 stint whose start is nearest.
-    """
-    d = d.sort_values(["driver_number", "lap"]).copy()
-    # Lap 1 'pit-out' is a pit-lane start, not a stop.
-    d["pit_out"] = d["pit_out"].fillna(False).astype(bool) & (d["lap"] > 1)
-    d["pit_in"] = d.groupby("driver_number")["pit_out"].shift(-1).fillna(False).astype(bool)
-    st = stints.dropna(subset=["lap_start"]) if not stints.empty else stints
-    d["new_set"] = d["pit_out"] & _tyre_set_changed(d, st)
-    d["stint"] = d.groupby("driver_number")["new_set"].cumsum() + 1
-    stint_lap = d.groupby(["driver_number", "stint"]).cumcount() + 1
-    d["compound"], d["tyre_age"], d["fresh_tyre"] = pd.NA, np.nan, pd.NA
-    d = d.drop(columns="new_set")
-    if stints.empty:
-        return d
-    for (dn, _), g in d.groupby(["driver_number", "stint"]):
-        cand = st[st["driver_number"] == dn]
-        if cand.empty:
-            continue
-        r = cand.loc[(cand["lap_start"] - int(g["lap"].min())).abs().idxmin()]
-        age0 = 0 if pd.isna(r["tyre_age_at_start"]) else int(r["tyre_age_at_start"])
-        d.loc[g.index, "compound"] = r["compound"]
-        d.loc[g.index, "tyre_age"] = age0 + stint_lap[g.index]
-        d.loc[g.index, "fresh_tyre"] = age0 == 0
-    return d

@@ -32,6 +32,7 @@ FEEDS = [
 ]
 TTL_S = 600
 BREAKING_HOURS = 8
+WATCH_GAP_HOURS = 3         # longer than this without checking the feeds: an undated item's age is unknown
 _STOP = set("a an the and or of to in on for at by with from is are was were be as it its his her their after over into "
             "f1 formula 1 one says said new how why what will can could has have had this that than vs".split())
 _cache: dict = {"t": 0.0, "items": []}
@@ -115,13 +116,22 @@ def _best_image(members: list[dict]) -> str | None:
 
 
 def _first_seen(items: list[dict]) -> None:
-    """Feeds without dates (Formula1.com) get the time Pitwall first saw the item, remembered across restarts."""
+    """Feeds without dates (Formula1.com) get the time Pitwall first saw the item, remembered across restarts.
+
+    That time only means something while Pitwall has been checking the feed. Items that turn up after a gap (the
+    first run, a server that was off) could be days old: they are marked "approx" and never shown as fresh.
+    """
     path = SETTINGS.data_dir / "news_seen.json"
     seen = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    checked = datetime.fromisoformat(seen["_checked"]) if seen.get("_checked") else None
+    watching = checked is not None and now - checked <= timedelta(hours=WATCH_GAP_HOURS)
     for it in items:
+        it["approx"] = False
         if not it["dated"]:
-            it["published"] = seen.setdefault(it["url"], now)
+            first = seen.setdefault(it["url"], ("" if watching else "~") + now.isoformat())    # "~": seen after a gap
+            it["published"], it["approx"] = first.lstrip("~"), first.startswith("~")
+    seen["_checked"] = now.isoformat()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(seen), encoding="utf-8")
@@ -148,7 +158,7 @@ def _cluster(items: list[dict]) -> list[dict]:
     now = datetime.now(timezone.utc)
     out = []
     for g in groups:
-        dated = [m for m in g["members"] if m["dated"]]
+        dated = [m for m in g["members"] if m["dated"]] or [m for m in g["members"] if not m.get("approx")]
         # headline from the outlet that reported it first (with a real date when there is one)
         rep = min(dated or g["members"], key=lambda m: m["published"])
         newest = max(datetime.fromisoformat(m["published"]) for m in (dated or g["members"]))
@@ -159,7 +169,8 @@ def _cluster(items: list[dict]) -> list[dict]:
                  "also": [{"source": m["source"], "url": m["url"], "title": m["title"]} for m in g["members"] if m is not rep],
                  "image": _best_image(g["members"]),
                  "age_hours": round(age_h, 1),
-                 "breaking": bool(dated) and age_h <= BREAKING_HOURS and (n >= 3 or flagged)}
+                 "approx": not dated,
+                 "breaking": any(m["dated"] for m in g["members"]) and age_h <= BREAKING_HOURS and (n >= 3 or flagged)}
         out.append(story)
     return sorted(out, key=lambda s: s["published"], reverse=True)
 
@@ -202,7 +213,7 @@ def _key(url: str) -> str:
 
 
 def _archive(items: list[dict]) -> None:
-    keep = ("source", "title", "url", "summary", "published", "dated")
+    keep = ("source", "title", "url", "summary", "published", "dated", "approx")
     with _archive_lock:
         path = _archive_path()
         seen = {_key(json.loads(x)["url"]) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()} \
@@ -257,7 +268,8 @@ def search(query: str, k: int = 6, days: int | None = None) -> list[dict]:
         if same:
             same["also"].append(c["source"])
             continue
-        out.append({**{k: c[k] for k in ("source", "title", "url", "summary", "published")}, "also": [], "_w": w})
+        out.append({**{k: c[k] for k in ("source", "title", "url", "summary", "published")}, "approx": bool(c.get("approx")),
+                    "also": [], "_w": w})
         if len(out) >= k:
             break
     return [{k: v for k, v in o.items() if k != "_w"} for o in out]
@@ -266,10 +278,11 @@ def search(query: str, k: int = 6, days: int | None = None) -> list[dict]:
 def feed(days: int = 7) -> dict:
     items = stories()
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    recent = [s for s in items if datetime.fromisoformat(s["published"]) >= cutoff]
+    recent = [s for s in items if datetime.fromisoformat(s["published"]) >= cutoff and not s.get("approx")]
     by_day: dict[str, list[dict]] = {}
     for s in recent:
         by_day.setdefault(s["published"][:10], []).append(s)
     return {"updated": datetime.now(timezone.utc).isoformat(), "sources": [f[0] for f in FEEDS],
             "breaking": [s for s in recent if s["breaking"]][:4],
-            "days": [{"date": d, "stories": v} for d, v in sorted(by_day.items(), reverse=True)]}
+            "days": [{"date": d, "stories": v} for d, v in sorted(by_day.items(), reverse=True)],
+            "undated": [s for s in items if s.get("approx")][:10]}

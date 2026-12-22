@@ -8,9 +8,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from ..config import FIRST_SEASON, SETTINGS
 from . import store
-
-SESSION_ORDER = ["Practice 1", "Practice 2", "Practice 3", "Sprint Qualifying", "Sprint", "Qualifying", "Race"]
 
 # Names people use for a race that are not in the official data.
 ALIASES = {
@@ -26,6 +25,7 @@ ALIASES = {
     "vegas": "las vegas", "mexico": "mexico city", "hermanos rodriguez": "mexico city", "catalunya": "barcelona",
     "montmelo": "barcelona", "madrid": "spanish", "madring": "spanish", "spain": "spanish", "italy": "italian",
     "britain": "british", "uk": "british", "belgium": "belgian", "monte carlo": "monaco", "miami": "miami",
+    "malaysia": "kuala lumpur", "sepang": "kuala lumpur",
 }
 
 
@@ -120,7 +120,7 @@ def grands_prix(year: int) -> list[dict]:
 
 
 def by_key(session_key: int, year: int | None = None) -> SessionRef:
-    years = [year] if year else [2026, 2025, 2024, 2023]
+    years = [year] if year else SETTINGS.seasons
     for y in years:
         s = season(y)
         hit = s[s["session_key"] == int(session_key)] if len(s) else s
@@ -159,7 +159,8 @@ def find(year: int, round_: int | None = None, name: str = "Race") -> SessionRef
     """A finished session; the latest finished one of that kind if no round is given."""
     s = completed(year)
     if s.empty:
-        raise LookupError(f"No finished sessions for {year} yet")
+        raise LookupError(f"Pitwall's timing data starts in {FIRST_SEASON}, so there are no {year} sessions." if year < FIRST_SEASON
+                          else f"No finished sessions for {year} yet.")
     want = s[s["session_name"] == name]
     if round_ is not None:
         want = want[want["round"] == round_]

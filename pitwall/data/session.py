@@ -9,7 +9,9 @@ from functools import cached_property
 import numpy as np
 import pandas as pd
 
-from . import catalog, freshness, store
+from tyredeg import stints as tyre_sets
+
+from . import catalog, freshness, official, store
 from .catalog import SessionRef
 
 COMPOUND_COLOURS = {"SOFT": "#E8002D", "MEDIUM": "#FFD12E", "HARD": "#E6E6E6", "INTERMEDIATE": "#43B02A",
@@ -31,34 +33,6 @@ def readable_colour(hex_colour: str) -> str:
         k = 70 / max(lum, 1)
         r, g, b = (min(255, int(c * k + 40)) for c in (r, g, b))
     return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def _merge_drive_throughs(st: pd.DataFrame) -> pd.DataFrame:
-    """Join 'stints' that are the same tyre set.
-
-    Under a safety car or red flag cars are sometimes sent through the pit lane without stopping
-    (Monaco 2026). OpenF1 then opens a new stint whose starting age just continues the old one.
-    """
-    rows = []
-    for _, g in st.groupby("driver_number", sort=False):
-        cur, prev = None, None
-        for r in g.to_dict("records"):
-            # Compare with the previous *published* stint, not the merged one: a fresh set of the
-            # same compound (age 0) must still start a new stint.
-            if cur is not None and prev is not None and r["compound"] == prev["compound"]:
-                age_end = prev["age_start"] + (prev["lap_end"] - prev["lap_start"] + 1)
-                if prev["age_start"] <= r["age_start"] <= age_end + 1:
-                    cur["lap_end"] = max(cur["lap_end"], r["lap_end"])
-                    prev = r
-                    continue
-            if cur is not None:
-                rows.append(cur)
-            cur, prev = dict(r), r
-        if cur is not None:
-            rows.append(cur)
-    out = pd.DataFrame(rows, columns=st.columns)
-    out["stint"] = out.groupby("driver_number").cumcount() + 1
-    return out
 
 
 class Session:
@@ -112,6 +86,16 @@ class Session:
     # ------------------------------------------------------------------ laps
     @cached_property
     def laps(self) -> pd.DataFrame:
+        L = self._timed
+        if L.empty:
+            return L
+        L = tyre_sets.attach(L, self.stints)
+        L["compound"] = L["compound"].fillna("UNKNOWN")
+        return L
+
+    @cached_property
+    def _timed(self) -> pd.DataFrame:
+        """Laps as timed, before the tyres are known."""
         raw = self._get("laps")
         if raw.empty:
             return pd.DataFrame()
@@ -131,41 +115,30 @@ class Session:
         L = L.merge(self.drivers[["driver_number", "code", "team", "colour"]], on="driver_number", how="left")
         L = L.sort_values(["driver_number", "lap"]).reset_index(drop=True)
         L["pit_in"] = L.groupby("driver_number")["pit_out"].shift(-1).fillna(False).astype(bool)
-        L = self._attach_tyres(L)
-        return L
-
-    def _attach_tyres(self, L: pd.DataFrame) -> pd.DataFrame:
-        st = self.stints
-        L["compound"], L["tyre_age"] = "UNKNOWN", np.nan
-        for r in st.itertuples():
-            m = (L["driver_number"] == r.driver_number) & L["lap"].between(r.lap_start, r.lap_end)
-            L.loc[m, "compound"] = r.compound
-            L.loc[m, "tyre_age"] = r.age_start + (L.loc[m, "lap"] - r.lap_start) + 1
         return L
 
     @cached_property
     def stints(self) -> pd.DataFrame:
-        s = self._get("stints")
-        if s.empty:
+        """One row per tyre set used (see tyredeg/stints.py for how sets are told apart)."""
+        L = self._timed
+        if L.empty:
             return pd.DataFrame(columns=["driver_number", "code", "stint", "compound", "lap_start", "lap_end", "age_start"])
-        s = s.dropna(subset=["lap_start", "lap_end"])
-        out = pd.DataFrame({"driver_number": s["driver_number"].astype(int), "stint": s["stint_number"].astype(int),
-                            "compound": s["compound"].fillna("UNKNOWN").str.upper(),
-                            "lap_start": s["lap_start"].astype(int), "lap_end": s["lap_end"].astype(int),
-                            "age_start": s["tyre_age_at_start"].fillna(0).astype(int)})
-        out = _merge_drive_throughs(out.sort_values(["driver_number", "lap_start"]))
+        stops = {(int(r.driver_number), int(r.lap)): r.stop_s for r in self.pits.dropna(subset=["lap"]).itertuples()}
+        out = tyre_sets.build(L, self._get("stints"), stops)
         out["code"] = out["driver_number"].map(self.code)
-        return out.sort_values(["driver_number", "stint"]).reset_index(drop=True)
+        return out
 
     @cached_property
     def pits(self) -> pd.DataFrame:
         p = self._get("pit")
         if p.empty:
             return pd.DataFrame(columns=["driver_number", "code", "lap", "lane_s", "stop_s", "date"])
-        out = pd.DataFrame({"driver_number": p["driver_number"].astype(int), "lap": p["lap_number"],
+        out = pd.DataFrame({"driver_number": p["driver_number"].astype(int),
                             "lane_s": pd.to_numeric(p.get("lane_duration", p.get("pit_duration")), errors="coerce"),
                             "stop_s": pd.to_numeric(p.get("stop_duration"), errors="coerce"),
                             "date": _naive(p["date"])})
+        published = pd.to_numeric(p["lap_number"], errors="coerce").astype("Int64")
+        out["lap"] = tyre_sets.match_in_laps(out, self._timed).fillna(published) if len(self._timed) else published
         out["code"] = out["driver_number"].map(self.code)
         return out.sort_values("date").reset_index(drop=True)
 
@@ -196,19 +169,9 @@ class Session:
         r["status"] = np.select([r["dsq"].fillna(False), r["dns"].fillna(False), r["dnf"].fillna(False)],
                                 ["DSQ", "DNS", "DNF"], "Finished")
         r["position"] = pd.to_numeric(r["position"], errors="coerce")   # some feeds mix in "NC"/"DQ" text
+        if self.ref.is_race:                 # running at the flag but too many laps down to be classified
+            r.loc[r["position"].isna() & r["status"].eq("Finished"), "status"] = "NC"
         return r.sort_values("position", na_position="last").reset_index(drop=True)
-
-    @cached_property
-    def intervals(self) -> pd.DataFrame:
-        if not self.ref.is_race:
-            return pd.DataFrame()
-        iv = self._get("intervals")
-        if iv.empty:
-            return iv
-        iv["date"] = _naive(iv["date"])
-        for c in ("interval", "gap_to_leader"):
-            iv[c] = pd.to_numeric(iv[c], errors="coerce")     # "+1 LAP" strings become NaN
-        return iv
 
     @cached_property
     def overtakes(self) -> pd.DataFrame:
@@ -224,9 +187,12 @@ class Session:
 
     @cached_property
     def grid(self) -> pd.DataFrame:
-        """Starting grid for a race (published on the matching qualifying session)."""
+        """Starting grid for a race: the official one, else the grid published after qualifying."""
         if not self.ref.is_race:
             return pd.DataFrame()
+        final = official.grid(self.ref)
+        if len(final):
+            return final
         quali_name = "Sprint Qualifying" if self.ref.name == "Sprint" else "Qualifying"
         try:
             q = catalog.find(self.ref.year, self.ref.round, quali_name)

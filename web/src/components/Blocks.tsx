@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { AlertTriangle, BarChart3, BookOpen, ExternalLink, FileText, Gavel, Info, LineChart, OctagonAlert, Plus, Sparkles, Table2 } from "lucide-react";
+import { AlertTriangle, BarChart3, BookOpen, ExternalLink, FileText, Gavel, Info, LineChart, Newspaper, OctagonAlert, Plus, Sparkles, Table2 } from "lucide-react";
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -48,8 +48,8 @@ export function Text({ md, sources }: { md: string; sources?: Source[] }) {
   );
 }
 
-const KIND_ICON: Record<string, typeof FileText> = { regulation: BookOpen, stewards: Gavel, article: FileText, analysis: LineChart };
-const KIND_LABEL: Record<string, string> = { regulation: "FIA regulation", stewards: "Stewards' decision", article: "Article", analysis: "Pitwall analysis" };
+const KIND_ICON: Record<string, typeof FileText> = { regulation: BookOpen, stewards: Gavel, article: FileText, analysis: LineChart, news: Newspaper };
+const KIND_LABEL: Record<string, string> = { regulation: "FIA regulation", stewards: "Stewards' decision", article: "Article", analysis: "Pitwall analysis", news: "News report" };
 
 export function Sources({ items }: { items: Source[] }) {
   const shown = items.some((s) => s.cited) ? [...items].sort((a, b) => Number(!!b.cited) - Number(!!a.cited)) : items;

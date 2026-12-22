@@ -86,6 +86,7 @@ def crawl(years: list[int], only=None) -> int:
     """Download new decision documents. only(year, event_name) -> True limits the crawl to those events and
     re-reads their (and the season's) listing pages, so documents published since the last crawl are found.
     Returns the number of new documents."""
+    from .refresh import touch_lock
     man = load_manifest()
     total = 0
     for year in years:
@@ -110,6 +111,7 @@ def crawl(years: list[int], only=None) -> int:
                     continue
                 man[d["url"]] = {"year": year, "event": name, "file": d["file"], "path": str(fetch.cache_path(d["url"], ".pdf"))}
                 new += 1
+                touch_lock()
                 if new % 10 == 0:
                     manifest_path().write_text(json.dumps(man, indent=1), encoding="utf-8")
             manifest_path().write_text(json.dumps(man, indent=1), encoding="utf-8")
@@ -123,8 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("years", type=int, nargs="+")
     p.add_argument("--with-regulations", action="store_true", help="download the rulebooks first (same polite queue)")
     a = p.parse_args(argv)
-    from .refresh import _Lock
-    with _Lock() as lock:                        # never two crawls on the FIA site at once
+    from .refresh import Lock
+    with Lock() as lock:                        # never two crawls on the FIA site at once
         if not lock.held:
             print("Another crawl or knowledge refresh is running; try again when it has finished.")
             return 1

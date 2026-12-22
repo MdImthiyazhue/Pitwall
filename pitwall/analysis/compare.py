@@ -15,7 +15,7 @@ import pandas as pd
 from .. import blocks as B
 from ..data.session import Session
 from . import race
-from .common import clean_race_laps, gaps_to_leader, positions_by_lap
+from .common import clean_race_laps, gaps_to_leader, lap_at, positions_by_lap
 
 
 def resolve_teams(ses: Session, names: list[str]) -> list[str]:
@@ -130,7 +130,7 @@ def _race_battle(ses: Session, teams: list[str], text: str) -> list[dict]:
                                               + (" Fresher tyres from extra stops flatter this number." if quicker == behind and Bt.stops > A.stops else "")))
     per_stop = {}
     if len(pits) and "stop_s" in pits:
-        team_of = dict(zip(D["code"], D["team"]))
+        team_of = D.set_index("code")["team"].to_dict()
         p = pits[pits["code"].isin(team_of)].dropna(subset=["stop_s"])
         p = p[p["stop_s"] < 15]                                 # repairs and penalties are not pit-crew speed
         per_stop = p.groupby(p["code"].map(team_of))["stop_s"].mean().to_dict()
@@ -303,7 +303,12 @@ def driver_comparison(ses: Session, drivers: list[str], **_) -> list[dict]:
     if ra.empty or rb.empty:
         return [B.notice(f"{a} or {b} is not in the {ses.ref.label} classification.", "warning")]
     ra, rb = ra.iloc[0], rb.iloc[0]
-    ahead, behind = (a, b) if (ra["position"] or 99) < (rb["position"] or 99) else (b, a)
+
+    def order(r) -> tuple:                                       # classified finishers first, then by laps completed
+        done = r["status"] == "Finished" and pd.notna(r["position"])
+        return (0, r["position"]) if done else (1, -(r["number_of_laps"] if pd.notna(r["number_of_laps"]) else 0))
+
+    ahead, behind = (a, b) if order(ra) <= order(rb) else (b, a)
     rah, rbe = (ra, rb) if ahead == a else (rb, ra)
 
     def res(r):
@@ -316,12 +321,15 @@ def driver_comparison(ses: Session, drivers: list[str], **_) -> list[dict]:
         gb = pd.to_numeric(rbe["gap_to_leader"], errors="coerce")
         if pd.notna(ga) and pd.notna(gb) and rah["number_of_laps"] == rbe["number_of_laps"]:
             gap_txt = f", {gb - ga:.1f} s ahead at the flag"
-    sections.append(f"**Verdict:** {ahead} finished ahead of {behind} at the {ses.ref.year} {ses.ref.gp}: "
+    verdict = (f"{ahead} finished ahead of {behind}" if rbe["status"] == "Finished"
+               else f"{ahead} finished and {behind} did not" if rah["status"] == "Finished" else f"Neither {a} nor {b} finished")
+    sections.append(f"**Verdict:** {verdict} at the {ses.ref.year} {ses.ref.gp}: "
                     f"{ahead} {res(rah)} vs {behind} {res(rbe)}{gap_txt}"
                     + (f"; {rah['points']:g} points to {rbe['points']:g}." if pd.notna(rah.get("points")) else "."))
     if pd.notna(ra.get("grid")) and pd.notna(rb.get("grid")):
         sections.append(f"**Qualifying:** {a} started P{int(ra['grid'])}, {b} P{int(rb['grid'])}"
-                        + (f" ({'the same order they finished' if (ra['grid'] < rb['grid']) == (ahead == a) else 'the reverse of how they finished'})." ))
+                        + (f" ({'the same order they finished' if (ra['grid'] < rb['grid']) == (ahead == a) else 'the reverse of how they finished'})."
+                           if rbe["status"] == "Finished" else "."))
     # the race between them, lap by lap
     G = gaps_to_leader(ses)
     xa = G[G["code"] == a].set_index("lap")["cross"]
@@ -340,7 +348,11 @@ def driver_comparison(ses: Session, drivers: list[str], **_) -> list[dict]:
     if len(ov):
         pair = ov[((ov["overtaker"] == a) & (ov["overtaken"] == b)) | ((ov["overtaker"] == b) & (ov["overtaken"] == a))]
         if len(pair):
-            sections.append(f"**Passes between them:** {', '.join(f'{r.overtaker} on {r.overtaken}' + (f' (lap {int(r.lap_number)})' if 'lap_number' in pair and pd.notna(r.lap_number) else '') for r in pair.itertuples())}.")
+            moves = []
+            for r in pair.itertuples():
+                lap = lap_at(ses, r.overtaker, r.date)
+                moves.append(f"{r.overtaker} passed {r.overtaken}" + (f" on lap {lap}" if lap else ""))
+            sections.append(f"**Passes between them:** {', '.join(moves)}.")
     clean = clean_race_laps(ses)
     med = clean.groupby("code")["lap_time_s"].median()
     if a in med and b in med:

@@ -23,7 +23,7 @@ from threading import Thread
 
 from .. import present
 from ..config import SETTINGS
-from ..knowledge import index as kb
+from ..data.store import DataUnavailable
 from . import llm, tools
 
 log = logging.getLogger(__name__)
@@ -202,6 +202,23 @@ _INCIDENT = re.compile(r"\bincident|\bpenal|\bcollision|\bcrash|\bclash|\bcontac
 _TRACE_TOOLS = {"telemetry_comparison", "incident_telemetry"}
 
 
+def _ensure_lookup(message: str, calls: list[dict]) -> list[dict]:
+    """An F1 question the model planned nothing for is still looked up, so it is never answered from memory."""
+    if calls:
+        return calls
+    from ..engine import nlu
+    q = nlu.parse(message)
+    if q.intent == "help" or (q.intent == "unknown" and not q.explicit and not q.teams):
+        return calls                                              # small talk, or nothing to do with F1
+    return [{"name": "search_f1_knowledge", "args": {"query": message[:200]}},
+            {"name": "search_news", "args": {"query": message[:200]}}]
+
+
+def _shift_citations(text: str, offset: int) -> str:
+    """Tools number their sources from 1; the answer lists all tools' sources together."""
+    return re.sub(r"\[(\d+)\]", lambda m: f"[{int(m.group(1)) + offset}]", text) if offset else text
+
+
 def _ensure_chart(message: str, calls: list[dict]) -> list[dict]:
     """The user asked for telemetry: make sure the matching chart is computed, whatever else was planned."""
     names = {c.get("name") for c in calls}
@@ -239,7 +256,8 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
                               calendar=_calendar_note(year))
     content = llm.generate(hist + [{"role": "user", "parts": [{"text": message[:2000]}]}], plan_system,
                            [{"functionDeclarations": [t.schema() for t in tools.TOOLS]}])
-    calls = _ensure_chart(message, [p["functionCall"] for p in content["parts"] if "functionCall" in p])[:5]
+    calls = _ensure_lookup(message, [p["functionCall"] for p in content["parts"] if "functionCall" in p])
+    calls = _ensure_chart(message, calls)[:5]
 
     # 2. compute
     items: dict[str, dict] = {}
@@ -254,10 +272,13 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
             yield {"event": "tool", "id": str(n), "label": labels[-1], "state": "running"}
         with ThreadPoolExecutor(max_workers=len(calls)) as pool:
             results = list(pool.map(lambda c: _run_tool(c, message), calls))
-        for n, (call, (res, state)) in enumerate(zip(calls, results)):
+        for n, (call, (res, state)) in enumerate(zip(calls, results, strict=True)):
+            offset = len(sources)
             sources += res.sources
             ids = []
             for b in res.blocks:
+                if b["type"] == "text" and res.sources:
+                    b = {**b, "markdown": _shift_citations(b["markdown"], offset)}
                 bid = f"b{len(items) + 1}"
                 items[bid] = {**b, "origin": labels[n]}
                 ids.append(f"{bid} = {_describe(b)}")
@@ -293,7 +314,7 @@ def answer(message: str, context: dict | None = None, history: list[dict] | None
 
     # 4. verify
     body, chart_ids, follow = _split_tail(final)
-    if summaries:
+    if calls:
         text, kept, dropped = verify(body, _evidence(items, summaries), message)
         if kept == 0 or dropped >= kept:
             log.info("written answer failed verification (%s kept, %s dropped); using Pitwall's text", kept, dropped)
@@ -332,13 +353,17 @@ def _write_into(q: Queue, contents, system) -> None:
         q.put(("error", exc))
 
 
+_ITEM_ID = re.compile(r"\s*\(\s*(?:(?:chart|table|item)s?\s+)?b\d+(?:\s*(?:,|and|&)\s*b\d+)*\s*\)|(?<=chart|table)\s+b\d+\b", re.I)
+
+
 def _split_tail(text: str) -> tuple[str, list[str], list[str]]:
     chart = re.search(r"^\s*\**CHART\**\s*:\s*(.+)$", text, re.I | re.M)
     follow = re.search(r"^\s*\**FOLLOW-?UPS?\**\s*:\s*(.+)$", text, re.I | re.M)
     cut = min([m.start() for m in (chart, follow) if m] or [len(text)])
     ids = re.findall(r"b\d+", chart.group(1)) if chart else []
     items = [x.strip(" -*•") for x in re.split(r"\s*\|\s*", follow.group(1))] if follow else []
-    return text[:cut].strip(), ids, [x for x in items if x][:3]
+    body = _ITEM_ID.sub("", text[:cut])                  # "the positions chart (b4)": ids are for Pitwall, not the reader
+    return body.strip(), ids, [x for x in items if x][:3]
 
 
 def _run_tool(call: dict, question: str = "") -> tuple[tools.ToolResult, str]:
@@ -346,7 +371,9 @@ def _run_tool(call: dict, question: str = "") -> tuple[tools.ToolResult, str]:
         return tools.call(call.get("name", ""), call.get("args") or {}, question), "done"
     except Exception as exc:  # noqa: BLE001
         log.info("tool %s failed: %s", call.get("name"), exc)
-        why = str(exc) if isinstance(exc, LookupError) else "this analysis could not be computed for that request"
+        # Our own LookupErrors explain themselves; KeyError and IndexError are subclasses but mean a bug, not a reason.
+        said = type(exc) is LookupError or isinstance(exc, DataUnavailable)
+        why = str(exc) if said else "this analysis could not be computed for that request"
         return tools.ToolResult(f"Not available: {why}"), "error"
 
 
@@ -357,9 +384,3 @@ def _query(ref, args: dict, prev: dict | None) -> dict | None:
     return {"intent": "overview", "year": ref.year, "round": ref.round, "session": ref.name, "drivers": drivers,
             "teams": list(args.get("teams") or []), "laps": []}
 
-
-def knowledge_ready() -> bool:
-    try:
-        return kb.index().n > 0
-    except Exception:  # noqa: BLE001
-        return False

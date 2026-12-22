@@ -13,7 +13,7 @@ from .sources import fastf1_source as ff1
 from .sources import openf1
 
 log = logging.getLogger(__name__)
-_VERSION = 6  # bump to invalidate processed caches after a schema change
+_VERSION = 7  # bump to invalidate processed caches after a schema change
 
 
 def cache_is_newer(year: int, event: str | int, source: str, after: float) -> bool:

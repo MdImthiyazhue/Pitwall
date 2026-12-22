@@ -12,7 +12,6 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-LABELS = ["No / Driver", "Competitor", "Time", "Session", "Fact", "Infringement", "Offence", "Decision", "Reason"]
 _LABEL_RE = re.compile(r"^(No\s*/\s*Driver|Competitor|Time|Session|Fact|Infringement|Offence|Decision|Reason)\b\s*:?\s*(.*)$")
 # The standard footer (right of appeal, independence of the stewards) wraps across lines.
 BOILERPLATE = re.compile(r"(Competitors\s+are\s+reminded\s+that\s+they\s+have\s+the\s+right\s+to\s+appeal.*|"

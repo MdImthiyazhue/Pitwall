@@ -17,6 +17,7 @@ from ..charts import MUTED, style
 from ..data import circuit
 from ..data import telemetry as T
 from ..data.session import Session
+from .common import lap_at
 
 CHANNELS = {"speed": ("Speed (km/h)", "km/h", 0.32), "delta": ("Gap (s)", "s", 0.14), "throttle": ("Throttle %", "%", 0.14),
             "brake": ("Brake", "", 0.1), "gear": ("Gear", "", 0.15), "rpm": ("RPM", "", 0.15)}
@@ -288,12 +289,6 @@ def _local_to_utc(ses: Session, hhmmss: str) -> pd.Timestamp | None:
     return utc
 
 
-def _lap_at(ses: Session, number: int, when: pd.Timestamp) -> int | None:
-    L = ses.laps[ses.laps["driver_number"] == number].dropna(subset=["lap_start"])
-    hit = L[(L["lap_start"] <= when) & (L["lap_end"].fillna(L["lap_start"] + pd.Timedelta(minutes=3)) >= when)]
-    return int(hit["lap"].iat[0]) if len(hit) else None
-
-
 def incident(ses: Session, driver: str, other: str | None = None, **opts) -> list[dict]:
     """Find a driver's incident in this session (lap, turn, other car) and show both cars' telemetry on that lap."""
     from ..knowledge import index as kb
@@ -316,12 +311,12 @@ def incident(ses: Session, driver: str, other: str | None = None, **opts) -> lis
     if m:
         hhmmss = m.group(1) if len(m.group(1)) == 8 else m.group(1) + ":00"
         when = _local_to_utc(ses, hhmmss)
-    lap = _lap_at(ses, num, when) if when is not None else None
+    lap = lap_at(ses, num, when) if when is not None else None
     if lap is None and len(msgs):
         lap = int(msgs["lap"].iat[0])
     if lap is None:
         return [B.notice(f"I couldn't find an incident lap for {driver} in {ses.ref.label}.", "warning")]
-    other_lap = _lap_at(ses, int(ses.driver(other_code)["driver_number"]), when) if other_code and when is not None else lap
+    other_lap = lap_at(ses, int(ses.driver(other_code)["driver_number"]), when) if other_code and when is not None else lap
     summary = [f"**The incident:** {driver}"
                + (f" and {other_code}" if other_code else "") + f", lap {lap}" + (f", Turn {turn}" if turn else "")
                + f", {ses.ref.label}."]

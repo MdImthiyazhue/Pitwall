@@ -1,8 +1,9 @@
 import clsx from "clsx";
 import { Download, MapPin } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { Blocks } from "../components/Blocks";
+import type { Shell } from "../components/Layout";
 import { api, downloadReport } from "../lib/api";
 import type { Block, Driver, GrandPrix, SessionInfo } from "../lib/types";
 
@@ -30,7 +31,11 @@ function tabsFor(s: SessionInfo | null): Tab[] {
 
 function LapPicker({ sessionKey, code, value, onChange }: { sessionKey: number; code: string; value: number | null; onChange: (v: number | null) => void }) {
   const [laps, setLaps] = useState<{ lap: number; time: string; compound: string; best: boolean; pit: boolean }[]>([]);
-  useEffect(() => { api.laps(sessionKey, code).then((r) => setLaps(r.laps)).catch(() => setLaps([])); }, [sessionKey, code]);
+  useEffect(() => {
+    let live = true;
+    api.laps(sessionKey, code).then((r) => live && setLaps(r.laps)).catch(() => live && setLaps([]));
+    return () => { live = false; };
+  }, [sessionKey, code]);
   return (
     <select value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
       className="rounded-lg border border-line2 bg-card px-2 py-1.5 text-sm outline-none focus:border-accent" aria-label={`Lap for ${code}`}>
@@ -43,7 +48,8 @@ function LapPicker({ sessionKey, code, value, onChange }: { sessionKey: number; 
 export default function RaceHub() {
   const [params, setParams] = useSearchParams();
   const nav = useNavigate();
-  const year = Number(params.get("year") || 2026);
+  const { seasons } = useOutletContext<Shell>();
+  const year = Number(params.get("year") || seasons[0]);
   const [gps, setGps] = useState<GrandPrix[]>([]);
   const [info, setInfo] = useState<{ session: SessionInfo; drivers: Driver[] } | null>(null);
   const [blocks, setBlocks] = useState<Block[] | null>(null);
@@ -53,44 +59,59 @@ export default function RaceHub() {
 
   const sessionKey = Number(params.get("session") || 0) || null;
   const tab = params.get("tab") || "overview";
-  const drivers = useMemo(() => (params.get("drivers") || "").split(",").filter(Boolean), [params]);
+  const picked = params.get("drivers") || "";
+  const drivers = useMemo(() => picked.split(",").filter(Boolean), [picked]);
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) v === null ? next.delete(k) : next.set(k, v);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) next.delete(k);
+      else next.set(k, v);
+    }
     setParams(next, { replace: true });
   };
 
+  // Every request belongs to the selection that started it: a slow answer for the previous season, session or
+  // tab must not replace what is on screen now.
   useEffect(() => {
+    let live = true;
     api.season(year).then((r) => {
+      if (!live) return;
       setGps(r.grands_prix);
       if (!sessionKey && r.grands_prix.length) {
         const last = r.grands_prix[r.grands_prix.length - 1];
         const race = last.sessions.find((s) => s.name === "Race") ?? last.sessions[last.sessions.length - 1];
         set({ session: String(race.key) });
       }
-    }).catch((e) => setError(e.message));
+    }).catch((e) => live && setError(e.message));
+    return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year]);
 
   useEffect(() => {
     if (!sessionKey) return;
+    let live = true;
     setInfo(null);
-    api.session(sessionKey).then(setInfo).catch((e) => setError(e.message));
+    setError(null);
+    api.session(sessionKey).then((r) => live && setInfo(r)).catch((e) => live && setError(e.message));
+    return () => { live = false; };
   }, [sessionKey]);
 
+  const lapKey = laps.join(",");
   const tabs = tabsFor(info?.session ?? null);
   const active = tabs.find((t) => t.id === tab) ?? tabs[0];
-  useEffect(() => { setLaps([null, null]); }, [sessionKey, drivers.join(",")]);
+  useEffect(() => { setLaps([null, null]); }, [sessionKey, picked]);
 
   useEffect(() => {
-    if (!sessionKey || !info) return;
+    if (!sessionKey || !info || info.session.key !== sessionKey) return;
+    let live = true;
     setBlocks(null);
     setError(null);
     const d = active.drivers ? drivers.slice(0, active.drivers) : [];
     const l = active.id === "telemetry" ? laps.filter((x): x is number => x !== null) : [];
     const lapArg = active.id === "telemetry" && laps[0] === null && laps[1] !== null ? [] : l;
-    api.view(sessionKey, active.id, d, lapArg).then((r) => setBlocks(r.blocks)).catch((e) => setError(e.message));
-  }, [sessionKey, info, active.id, drivers.join(","), laps.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+    api.view(sessionKey, active.id, d, lapArg).then((r) => live && setBlocks(r.blocks)).catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [sessionKey, info, active.id, picked, lapKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const gp = gps.find((g) => g.sessions.some((s) => s.key === sessionKey));
   const toggleDriver = (code: string) => {
@@ -111,7 +132,7 @@ export default function RaceHub() {
       <div className="flex flex-wrap items-center gap-2">
         <select value={year} onChange={(e) => setParams({ year: e.target.value })} aria-label="Season"
           className="rounded-lg border border-line2 bg-card px-2.5 py-1.5 text-sm outline-none focus:border-accent">
-          {[2026, 2025, 2024, 2023].map((y) => <option key={y}>{y}</option>)}
+          {seasons.map((y) => <option key={y}>{y}</option>)}
         </select>
         <select value={gp?.round ?? ""} aria-label="Grand Prix"
           onChange={(e) => { const g = gps.find((x) => x.round === Number(e.target.value)); const s = g?.sessions.find((x) => x.name === "Race") ?? g?.sessions.at(-1); if (s) set({ session: String(s.key), tab: null, drivers: null }); }}
@@ -136,7 +157,7 @@ export default function RaceHub() {
         {gp && <div className="mt-2 flex items-center gap-2 text-sm text-muted">
           <span className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-ink"><MapPin className="size-3.5" />{gp.location}</span>
           <span>{new Date(gp.date).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}</span>
-          <button onClick={() => nav("/", { state: { fresh: Date.now() } })} className="ml-auto hidden text-xs text-muted hover:text-white sm:block">Ask a question instead →</button>
+          <button onClick={() => nav("/ask", { state: { fresh: Date.now() } })} className="ml-auto hidden text-xs text-muted hover:text-white sm:block">Ask a question instead →</button>
         </div>}
       </div>
 
@@ -179,7 +200,7 @@ export default function RaceHub() {
       <div className="mt-5">
         {error && <div className="rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm">{error}</div>}
         {!blocks && !error && <div className="flex flex-col gap-3">{[0, 1, 2].map((i) => <div key={i} className="h-40 animate-pulse rounded-2xl border border-line bg-card/60" />)}</div>}
-        {blocks && <Blocks blocks={blocks} onAsk={(q) => nav("/", { state: { ask: q, fresh: Date.now() } })} />}
+        {blocks && <Blocks blocks={blocks} onAsk={(q) => nav("/ask", { state: { ask: q, fresh: Date.now() } })} />}
         {blocks && !!blocks.length && (
           <button onClick={exportView} disabled={exporting} className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:text-white disabled:opacity-50">
             <Download className="size-3.5" />{exporting ? "Building report…" : "Export this view as a report"}

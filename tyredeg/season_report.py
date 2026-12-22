@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from scipy import stats
 
 from .config import COMPOUND_COLOURS, DRY_COMPOUNDS, REPORT_DIR, WET_RACE_SHARE
-from .plots import COMPOUND_SYMBOL, HIGHLIGHT, MUTED, NEUTRAL, TEXT, _layout
+from .plots import COMPOUND_SYMBOL, MUTED, NEUTRAL, TEXT, _layout
 from .report import CSS, _table
 
 

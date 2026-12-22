@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 
 from pitwall.data import catalog
-from pitwall.data.session import _merge_drive_throughs
 from pitwall.data import telemetry as T
 from pitwall.engine import nlu
 
@@ -32,7 +31,6 @@ def stub_season(monkeypatch):
         "last_name": ["Russell", "Antonelli", "Hamilton", "Leclerc", "Norris", "Verstappen", "Piastri"],
         "team": ["Mercedes", "Mercedes", "Ferrari", "Ferrari", "McLaren", "Red Bull Racing", "McLaren"],
         "driver_number": [63, 12, 44, 16, 1, 3, 81]})
-    nlu.roster.cache_clear()
     monkeypatch.setattr(nlu, "roster", lambda year: roster)
     return df
 
@@ -99,14 +97,6 @@ def test_follow_ups_keep_the_conversation(stub_season):
 
 def test_unknown_question_is_not_guessed(stub_season):
     assert nlu.parse("asdf qwerty").intent == "unknown"
-
-
-def test_pit_lane_drive_through_is_merged():
-    st = pd.DataFrame({"driver_number": [23] * 4, "stint": [1, 2, 3, 4], "compound": ["MEDIUM", "SOFT", "SOFT", "SOFT"],
-                       "lap_start": [1, 43, 59, 67], "lap_end": [42, 58, 66, 78], "age_start": [0, 0, 16, 0]})
-    out = _merge_drive_throughs(st)
-    assert out["lap_end"].tolist() == [42, 66, 78]          # lap-59 drive-through joined to the soft stint
-    assert out["stint"].tolist() == [1, 2, 3]
 
 
 def _synthetic_lap(offset_s: float, lap_s: float = 60.0, n: int = 600):
@@ -197,3 +187,7 @@ def test_turn_stats_braking_point_survives_a_dropped_sample():
     s = telemetry._turn_stats(g, 900)
     assert s["brake_at"] == 700 and round(s["min"]) == 80
 
+
+def test_a_season_without_data_is_not_carried_over(stub_season):
+    first = nlu.parse("Who won at Monza in 2021?")
+    assert first.year == 2021 and nlu.parse("Who won in Singapore?", first).year == 2026

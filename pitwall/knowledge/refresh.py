@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 CHECKPOINTS = (pd.Timedelta(hours=3), pd.Timedelta(hours=24), freshness.SETTLE)
 RECENT = pd.Timedelta(days=6)          # events whose pages are re-read
 CHECK_EVERY_S = 15 * 60
-LOCK_STALE_S = 4 * 3600
+LOCK_STALE_S = 45 * 60           # a crawl touches the lock with every document (see touch_lock)
 
 
 def _state_path():
@@ -68,11 +68,21 @@ def _recent_events(now: pd.Timestamp) -> set[str]:
     return out
 
 
-class _Lock:
+def _lock_path():
+    return SETTINGS.data_dir / "knowledge" / "refresh.lock"
+
+
+def touch_lock() -> None:
+    """Called during long downloads: the lock is in use, not left behind by a crashed run."""
+    if _lock_path().exists():
+        _lock_path().touch()
+
+
+class Lock:
     """One refresh at a time, across processes too (a manual crawl may be running)."""
 
     def __init__(self):
-        self.path = SETTINGS.data_dir / "knowledge" / "refresh.lock"
+        self.path = _lock_path()
         self.held = False
 
     def __enter__(self):
@@ -97,7 +107,7 @@ def run(now: pd.Timestamp | None = None) -> dict:
     now = now if now is not None else _now()
     year = SETTINGS.default_year
     recent = _recent_events(now)
-    with _Lock() as lock:
+    with Lock() as lock:
         if not lock.held:
             log.info("knowledge refresh skipped: another refresh or crawl is running")
             return {"skipped": True}
